@@ -1,0 +1,10 @@
+{
+  "meta": {
+    "title": "Local image generation",
+    "description": "Run Stable Diffusion 1.5 on this machine with stable-diffusion.cpp: manages the runtime and checkpoints, text-to-image, image-to-image and hires fix, with no cloud API or key.",
+    "detail": "docs/DETAIL.md"
+  },
+  "entry": {
+    "settings": "Local imagegen"
+  }
+}

@@ -1,0 +1,38 @@
+{
+  "name": "@local/local-imagegen",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Local Stable Diffusion image generation for DSH: manages stable-diffusion.cpp binaries and SD1.5 checkpoints, supervises a local server, and exposes generation tools plus a control panel.",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "lib",
+    "locale/*.json",
+    "docs",
+    "icon.svg"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-settings"
+      ]
+    }
+  },
+  "license": "MIT",
+  "dependencies": {
+    "@deepseek-ai/dsh-tools": "^0.1.2-alpha.2"
+  }
+}

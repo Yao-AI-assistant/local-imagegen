@@ -1,0 +1,10 @@
+{
+  "meta": {
+    "title": "本地生图",
+    "description": "在本机用 stable-diffusion.cpp 跑 Stable Diffusion 1.5：管理运行时与模型、文生图 / 图生图 / 高清修复，不需要任何云端 API 与密钥。",
+    "detail": "docs/DETAIL.md"
+  },
+  "entry": {
+    "settings": "本地生图"
+  }
+}

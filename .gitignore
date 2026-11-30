@@ -1,0 +1,7 @@
+# 运行时和权重都太大,不进仓库
+data/
+node_modules/
+*.bak
+*.bak.*
+.DS_Store
+Thumbs.db

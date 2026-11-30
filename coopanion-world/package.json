@@ -1,0 +1,24 @@
+{
+  "name": "cortico-world-local-imagegen",
+  "version": "0.2.0",
+  "type": "module",
+  "description": "Local image generation for Cortico: stable-diffusion.cpp sd-server runtime, SD1.5 checkpoints, a generate panel and a gallery.",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22"
+  },
+  "main": "./src/index.js",
+  "cortico": {
+    "kind": "world",
+    "api": 6,
+    "displayName": "本地生图",
+    "webUiClient": "webui/client.js",
+    "webUiStyle": "webui/style.css"
+  },
+  "files": [
+    "src",
+    "webui",
+    "README.md",
+    "LICENSE"
+  ]
+}
