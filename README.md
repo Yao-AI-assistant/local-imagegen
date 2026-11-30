@@ -31,7 +31,33 @@
 - **LoRA**:`data/loras` 里的 `*.safetensors` 会通过 `--lora-model-dir` 交给运行时。
 - **画廊**:每张图都写进 `data/gallery`,旁边一个同名 `.json` 存提示词、种子和全部参数,随时能复现。
 
-## 装哪一版
+## 安装
+
+### 让 AI 帮你装
+
+把下面对应的那一段整段粘给你的 agent——DSH 里那个,或者能开 shell 的桌宠——
+它会自己去 clone、放位置、启用。装完你再刷新页面/重载就行。
+
+**DSH**(粘给 DSH 里的 agent):
+
+```
+把这个仓库 https://github.com/Yao-AI-assistant/local-imagegen 克隆到你自己的目录,
+然后用 plugin_manager 安装其中的 dsh-plugin 子目录并启用:
+plugin_manager { action: "install_bundle", target: "<克隆路径>/dsh-plugin" }
+plugin_manager { action: "set_bundle", target: "@local/local-imagegen", enabled: true }
+装完告诉我刷新页面、打开「设置 → 本地生图」。
+```
+
+**Coopanion**(粘给桌宠或任意能操作文件的 agent):
+
+```
+把这个仓库 https://github.com/Yao-AI-assistant/local-imagegen 克隆到本地,
+把其中的 coopanion-world 目录复制(或用 junction 链接)到 Coopanion 的
+data/extensions/node_modules/cortico-world-local-imagegen,
+然后在扩展页启用「本地生图」,告诉我打开 World 面板里的「运行时与模型」。
+```
+
+### 手动装
 
 **DSH**:
 
@@ -42,8 +68,9 @@ plugin_manager { action: "set_bundle", target: "@local/local-imagegen", enabled:
 
 刷新页面,打开 **设置 → 本地生图**。
 
-**Coopanion**:把 `coopanion-world/` 放进 Coopanion 的 `data/extensions/node_modules/`,
-（或者软链接过去）在扩展页启用,World 里就会出现「运行时与模型」「画廊」两个面板。
+**Coopanion**:把 `coopanion-world/` 放进 Coopanion 的 `data/extensions/node_modules/`
+（或者软链接过去,目录名用 `cortico-world-local-imagegen`),在扩展页启用,
+World 里就会出现「运行时与模型」「画廊」两个面板。
 细节见 [`coopanion-world/README.md`](coopanion-world/README.md)。
 
 第一次运行会在包旁边建一个 `data/` 目录并下运行时构建(约 30–90 MB)。

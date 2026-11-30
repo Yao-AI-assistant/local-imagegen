@@ -25,6 +25,18 @@ plugin_manager { action: "set_bundle", target: "@local/local-imagegen", enabled:
 
 Then reload the web page and open **Settings → 本地生图**.
 
+### Let an agent do it
+
+Paste this into the DSH agent and it clones and installs the plugin by itself:
+
+```
+把这个仓库 https://github.com/Yao-AI-assistant/local-imagegen 克隆到你自己的目录,
+然后用 plugin_manager 安装其中的 dsh-plugin 子目录并启用:
+plugin_manager { action: "install_bundle", target: "<克隆路径>/dsh-plugin" }
+plugin_manager { action: "set_bundle", target: "@local/local-imagegen", enabled: true }
+装完告诉我刷新页面、打开「设置 → 本地生图」。
+```
+
 First run creates `data/` next to this package and downloads a runtime build (~30–90 MB). Model files are **not** bundled; pick one in the panel and press download (1.5–2.5 GB each).
 
 ## Data layout

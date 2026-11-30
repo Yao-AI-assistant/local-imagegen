@@ -24,6 +24,19 @@ World 接口和面板。
 
 ## 安装
 
+### 让 AI 帮你装
+
+把下面这段粘给能操作本机文件的 agent:
+
+```
+把这个仓库 https://github.com/Yao-AI-assistant/local-imagegen 克隆到本地,
+把其中的 coopanion-world 目录复制(或用 junction 链接)到 Coopanion 的
+data/extensions/node_modules/cortico-world-local-imagegen,
+然后在扩展页启用「本地生图」,告诉我打开 World 面板里的「运行时与模型」。
+```
+
+### 手动
+
 1. 把这个目录放进 Coopanion 的 `data/extensions/node_modules/`
    (或者用软链接/junction 指过去,方便改代码后直接生效),目录名要用 `cortico-world-local-imagegen`。
 2. 在 Coopanion 的扩展页里启用「本地生图」。
