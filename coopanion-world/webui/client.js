@@ -52,6 +52,188 @@ function field (ui, label, node) {
   return wrap
 }
 
+// ------------------------------------------------------- 出图
+
+function mountDraw (ctx, root) {
+  const ui = ctx.ui
+  ctx.root.append(root)
+
+  const draw = ui.h('div', 'li-draw')
+  root.append(draw)
+  const grid = ui.h('div', 'li-draw-layout')
+  const form = ui.h('div', 'li-draw-card li-draw-form')
+  const result = ui.h('div', 'li-draw-card li-draw-result')
+  draw.append(grid)
+  grid.append(form, result)
+
+  const field = (caption, control, hint) => {
+    const label = ui.h('label', 'li-draw-field')
+    label.append(ui.h('span', 'li-draw-label', caption), control)
+    if (hint) label.append(ui.h('small', 'li-draw-hint', hint))
+    return label
+  }
+  const mode = ui.select({ options: [
+    { value: 'txt', label: '文生图' },
+    { value: 'img', label: '图生图' },
+    { value: 'inpaint', label: '局部重绘' },
+  ] })
+  const prompt = ui.h('textarea')
+  prompt.placeholder = '例如：雨夜的街角，一家亮着暖灯的书店'
+  prompt.rows = 4
+  const negative = ui.h('textarea')
+  negative.placeholder = '例如：模糊、水印'
+  negative.rows = 2
+  form.append(ui.h('h3', 'li-draw-title', '生成设置'), field('生成模式', mode), field('提示词', prompt), field('负面提示词（可选）', negative))
+
+  const initInput = ui.h('input')
+  initInput.type = 'file'
+  initInput.accept = 'image/png,image/jpeg,image/webp'
+  const initWrap = field('参考图', initInput, 'PNG / JPEG / WebP，最多 5 MiB')
+  const maskInput = ui.h('input')
+  maskInput.type = 'file'
+  maskInput.accept = 'image/png'
+  const maskWrap = field('遮罩', maskInput, 'PNG，最多 5 MiB。白色重绘，黑色保留。')
+  form.append(initWrap, maskWrap)
+
+  const params = ui.h('div', 'li-draw-params')
+  const num = (caption, value, min, max, step = 1) => {
+    const input = ui.h('input')
+    Object.assign(input, { type: 'number', min, max, step, value })
+    const label = field(caption, input)
+    params.append(label)
+    return { input, label }
+  }
+  const { input: width } = num('宽度 (px)', 512, 64, 2048)
+  const { input: height } = num('高度 (px)', 768, 64, 2048)
+  const { input: steps } = num('采样步数', 22, 1, 150)
+  const { input: cfg } = num('提示词权重 (CFG)', 7, 1, 30, 'any')
+  const { input: strength, label: strengthWrap } = num('重绘幅度', 0.35, 0.05, 1, 'any')
+  const bar = ui.h('div', 'li-draw-buttons')
+  const runBtn = ui.button('开始出图', { variant: 'primary', onClick: () => start() })
+  const stopBtn = ui.button('停止服务', { size: 'sm', onClick: () => stopServer() })
+  bar.append(runBtn, stopBtn)
+  form.append(params, bar)
+
+  const head = ui.h('div', 'li-draw-head')
+  const statePill = ui.pill('空闲')
+  head.append(ui.h('h3', 'li-draw-title', '结果预览'), statePill)
+  const preview = ui.h('div', 'li-draw-preview')
+  const empty = ui.h('div', 'li-draw-empty', '生成的图片会显示在这里')
+  preview.append(empty)
+  const msg = ui.msgline('')
+  msg.setAttribute('role', 'status')
+  result.append(head, preview, msg)
+
+  function syncMode () {
+    const v = mode.value
+    initWrap.hidden = v === 'txt'
+    maskWrap.hidden = v !== 'inpaint'
+    strengthWrap.hidden = v === 'txt'
+  }
+  mode.addEventListener('change', syncMode)
+  syncMode()
+  function numberOf (node, fallback) {
+    if (node.value === '') return fallback
+    return Math.min(Number(node.max), Math.max(Number(node.min), Number(node.value)))
+  }
+  let busy = false
+  const setBusy = (value) => { busy = value; runBtn.disabled = value }
+
+  function readImage (input) {
+    const file = input.files && input.files[0]
+    if (!file) return Promise.resolve('')
+    if (file.size > 5 * 1024 * 1024) return Promise.reject(new Error('图片超过 5MB，先压一下'))
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader()
+      reader.onload = () => resolve(String(reader.result))
+      reader.onerror = () => reject(new Error('读文件失败'))
+      reader.readAsDataURL(file)
+    })
+  }
+
+  async function start () {
+    if (busy) return
+    setBusy(true)
+    let submitted = false
+    try {
+      const v = mode.value
+      const body = {
+        prompt: prompt.value.trim(),
+        ...(negative.value.trim() ? { negativePrompt: negative.value.trim() } : {}),
+        width: numberOf(width, 512), height: numberOf(height, 768),
+        steps: numberOf(steps, 22), cfg: numberOf(cfg, 7),
+      }
+      if (v === 'txt' && !body.prompt) throw new Error('先写一句提示词')
+      if (v !== 'txt') {
+        body.initImage = await readImage(initInput)
+        if (!body.initImage) throw new Error('先选参考图')
+        body.strength = numberOf(strength, 0.35)
+      }
+      if (v === 'inpaint') {
+        body.maskImage = await readImage(maskInput)
+        if (!body.maskImage) throw new Error('先选遮罩图')
+      }
+      await ctx.invoke('start', [body])
+      submitted = true
+      shown = ''
+      preview.replaceChildren(empty)
+      empty.textContent = '正在生成，稍等一下…'
+      setMsg(msg, '已提交…')
+      await poll()
+    } catch (error) {
+      setMsg(msg, error?.message || String(error), true)
+    } finally {
+      if (!submitted || !polling) setBusy(false)
+    }
+  }
+
+  async function stopServer () {
+    try {
+      await ctx.invoke('stop', [])
+      setMsg(msg, '服务已停')
+    } catch (error) {
+      setMsg(msg, error?.message || String(error), true)
+    }
+  }
+
+  let polling = false
+  let shown = ''
+  async function poll () {
+    if (polling) return
+    polling = true
+    let previewRetries = 0
+    try {
+      for (;;) {
+        const r = await ctx.invoke('run', [])
+        if (!r || r.state === 'idle') break
+        const running = r.state === 'running'
+        const failed = r.state === 'failed'
+        const stopped = r.state === 'stopped'
+        if (running) setBusy(true)
+        statePill.textContent = running ? '生成中' : failed ? '失败' : stopped ? '已停止' : '完成'
+        if (r.message) setMsg(msg, r.message, failed)
+        if (r.preview && r.preview !== shown) {
+          const img = ui.h('img')
+          img.alt = '本地生图结果'
+          img.src = r.preview
+          shown = r.preview
+          preview.replaceChildren(img)
+        }
+        if (!running && !(r.state === 'done' && !r.preview && previewRetries++ < 2)) {
+          empty.textContent = failed ? '这次没有生成图片' : stopped ? '生成已停止' : '预览不可用，可到画廊查看'
+          break
+        }
+        if (!draw.isConnected) break
+        await new Promise((resolve) => setTimeout(resolve, running ? 1200 : 350))
+        if (!draw.isConnected) break
+      }
+    } catch (error) {
+      setMsg(msg, error?.message || String(error), true)
+    } finally { polling = false; setBusy(false) }
+  }
+
+  poll()
+}
 // ------------------------------------------------------- 运行时与模型
 
 function mountSetup (ctx, root) {
@@ -358,6 +540,7 @@ const panel = (ctx) => ctx.ui.h('div', 'li-panel')
 
 export default {
   panels: {
+    draw: { mount: (ctx) => mountDraw(ctx, panel(ctx)) },
     setup: { mount: (ctx) => mountSetup(ctx, panel(ctx)) },
     gallery: { mount: (ctx) => mountGallery(ctx, panel(ctx)) },
   },

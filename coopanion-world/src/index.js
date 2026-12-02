@@ -267,6 +267,16 @@ export class LocalImageWorld {
       }
     }
 
+    if (panel === 'draw') {
+      if (method === 'start') return this.startRun(arg)
+      if (method === 'run') return this.runState()
+      if (method === 'stop') {
+        await this.server.stop()
+        if (this.run && this.run.state === 'running') { this.run.state = 'stopped'; this.run.message = '已停止本地服务' }
+        return { ok: true }
+      }
+    }
+
     if (panel === 'gallery') {
       if (method === 'list') return this.galleryList(Number(arg.limit) || 24)
       if (method === 'image') return this.galleryImage(String(arg.name || ''))
@@ -348,6 +358,7 @@ export class LocalImageWorld {
       label: en ? 'Local image generation' : '本地生图',
       panels: [
   
+        { id: 'draw', title: en ? 'Draw' : '出图', description: en ? 'Text-to-image and img2img / inpaint.' : '文生图与图生图 / 局部重绘。' },
         { id: 'setup', title: en ? 'Runtime & models' : '运行时与模型', description: en ? 'Install the sd.cpp runtime and checkpoints.' : '装 sd.cpp 运行时和底模。' },
         { id: 'gallery', title: en ? 'Gallery' : '画廊', description: en ? 'Images this World produced.' : '这个 World 存下来的图。' },
       ],

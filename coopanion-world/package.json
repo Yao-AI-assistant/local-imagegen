@@ -1,6 +1,6 @@
 {
   "name": "cortico-world-local-imagegen",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "type": "module",
   "description": "Local image generation for Cortico: stable-diffusion.cpp sd-server runtime, SD1.5 checkpoints, a generate panel and a gallery.",
   "license": "MIT",
