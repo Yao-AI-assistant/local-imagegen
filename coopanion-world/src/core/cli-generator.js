@@ -5,14 +5,13 @@ import { mkdtemp, writeFile, readFile, rm, access, mkdir, stat } from 'node:fs/p
 import { randomUUID } from 'node:crypto'
 import os from 'node:os'
 import path from 'node:path'
-import { modelById } from './catalog.js'
 import { normalizeSpec } from './generator.js'
 
 export async function generateCli (store, input, { modelId, timeoutMs = 900000 } = {}) {
-  const model = modelById(modelId); if (!model) throw Error('Unknown model')
+  if (store.settings.mode === 'remote') throw Error('远端模式不能使用本机 CLI')
   const serverExe = store.binaryPath(); if (!serverExe) throw Error('No valid runtime build')
   const exe = path.join(path.dirname(serverExe), process.platform === 'win32' ? 'sd-cli.exe' : 'sd-cli')
-  const modelFile = store.modelPath(model.file); try { await access(exe) } catch { throw Error('CPU runtime not found: install a trusted sd-cli in the default runtime directory or configure an existing runtime directory') }; try { await access(modelFile) } catch { throw Error('Selected model is not installed: download it or set a models directory containing it') }
+  const modelFile = store.modelPath(modelId); try { await access(exe) } catch { throw Error('CPU runtime not found: install a trusted sd-cli in the default runtime directory or configure an existing runtime directory') }; try { await access(modelFile) } catch { throw Error('Selected model is not installed: place the file in checkpoints/') }
   // Experimental backend is CPU-only until GPU selection is validated.
   if (store.settings.backend && store.settings.backend !== 'cpu') throw Error('Experimental CLI backend currently supports CPU only')
   if (!Number.isFinite(timeoutMs) || timeoutMs < 1 || timeoutMs > 3600000) throw Error('Invalid timeout')

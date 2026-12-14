@@ -14,7 +14,7 @@ import fsp from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { MODELS } from './catalog.js'
+import { LEGACY_FILES } from './catalog.js'
 
 export const PKG_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
 
@@ -55,7 +55,7 @@ export class Store {
           ? path.join(PKG_ROOT, 'data')
           : path.join(os.homedir(), '.cortico', 'local-imagegen'))
     this.settingsFile = path.join(this.root, 'settings.json')
-    this.settings = { sdPort: 12345, maxVram: 6, backend: '', threads: 0, ...readJson(this.settingsFile, {}) }
+    this.settings = { mode: 'local', remoteUrl: '', timeoutSec: 900, sdPort: 12345, maxVram: 6, backend: '', threads: 0, ...readJson(this.settingsFile, {}) }
     this.settings.dataDir = this.root
   }
 
@@ -64,22 +64,25 @@ export class Store {
   // folder outside the data root. Blank means the default inside it.
   get modelsDir () {
     const override = String(this.settings.modelsDir || '').trim()
-    return override && path.isAbsolute(override) ? path.resolve(override) : path.join(this.root, 'models')
+    if (override && path.isAbsolute(override)) return path.resolve(override)
+    return this.defaultModelsDir
   }
+  get legacyModelsDir () { return path.join(this.root, 'models') }
   get loraDir () { return path.join(this.root, 'loras') }
   get galleryDir () {
     const override = String(this.settings.galleryDir || '').trim()
     return override && path.isAbsolute(override) ? path.resolve(override) : path.join(this.root, 'gallery')
   }
-  get defaultModelsDir () { return path.join(this.root, 'models') }
+  get defaultModelsDir () { return path.join(this.root, 'checkpoints') }
   get defaultGalleryDir () { return path.join(this.root, 'gallery') }
   get logsDir () { return path.join(this.root, 'logs') }
   get cacheDir () { return path.join(this.root, 'cache') }
   get downloadsDir () { return path.join(this.cacheDir, 'downloads') }
 
-  async ensure () {
-    for (const dir of [this.binaryDir, this.modelsDir, this.loraDir,
-      this.galleryDir, this.logsDir, this.downloadsDir]) {
+  async ensure (mode = this.settings.mode) {
+    const dirs = mode === 'remote' ? [this.root, this.galleryDir] : [this.binaryDir, this.modelsDir, this.loraDir,
+      this.galleryDir, this.logsDir, this.downloadsDir]
+    for (const dir of dirs) {
       await fsp.mkdir(dir, { recursive: true })
     }
     if (!fs.existsSync(this.settingsFile)) await this.saveSettings()
@@ -103,25 +106,41 @@ export class Store {
     return path.join(this.binaryDir, build, process.platform === 'win32' ? 'sd-server.exe' : 'sd-server')
   }
 
-  modelPath (fileName) { return path.join(this.modelsDir, fileName) }
-
-  /** Configured default model, else the first one already on disk. */
-  resolveDefaultModel () {
-    const configured = this.settings.defaultModelId
-    if (configured && MODELS.some((m) => m.id === configured)) return configured
-    const onDisk = this.installedModels()
-    const found = MODELS.find((m) => onDisk.includes(m.file))
-    return found ? found.id : ''
+  modelFiles () {
+    const files = new Map()
+    const dirs = this.modelsDir === this.defaultModelsDir ? [this.modelsDir, this.legacyModelsDir] : [this.modelsDir]
+    for (const dir of dirs) {
+      for (const file of weights(dir)) {
+        if (!files.has(file)) files.set(file, path.join(dir, file))
+      }
+    }
+    return files
   }
 
-  installedModels () {
-    let names = []
-    try {
-      names = fs.readdirSync(this.modelsDir)
-    } catch {
-      return []
-    }
-    return names.filter((n) => n.toLowerCase().endsWith('.safetensors'))
+  modelPath (id) {
+    const file = this.modelFiles().get(LEGACY_FILES.get(id) || id)
+    if (!file) throw new Error('找不到底模，请将文件放到 ' + this.modelsDir)
+    return file
+  }
+
+  resolveDefaultModel (files = this.installedModels()) {
+    const id = this.settings.defaultModelId
+    const file = LEGACY_FILES.get(id) || id
+    return files.includes(file) ? file : files[0] || ''
+  }
+
+  installedModels () { return [...this.modelFiles().keys()] }
+  installedLoras () { return weights(this.loraDir) }
+}
+
+function weights (dir) {
+  try {
+    return fs.readdirSync(dir, { withFileTypes: true })
+      .filter(entry => entry.isFile() && /\.(safetensors|gguf|ckpt)$/i.test(entry.name))
+      .map(entry => entry.name).sort()
+  } catch (error) {
+    if (error.code === 'ENOENT') return []
+    throw error
   }
 }
 

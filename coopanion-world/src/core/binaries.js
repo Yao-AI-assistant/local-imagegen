@@ -3,7 +3,7 @@
 import fs from 'node:fs'
 import fsp from 'node:fs/promises'
 import path from 'node:path'
-import { BUILDS, buildById, buildUrl, MIRRORS, modelUrl, modelById } from './catalog.js'
+import { BUILDS, buildById, buildUrl } from './catalog.js'
 import { downloadWithMirrors, extractZip, findFile } from './downloader.js'
 
 const SERVER_EXE = process.platform === 'win32' ? 'sd-server.exe' : 'sd-server'
@@ -105,45 +105,8 @@ export function installBuild (store, buildId, jobs, signal) {
   })
 }
 
-/** Download one checkpoint into models/. Returns { jobId, promise }. */
-export function installModel (store, modelId, jobs, signal) {
-  return installOnce(`model:${modelId}`, async (entry) => {
-    const model = modelById(modelId)
-    if (!model) throw new Error(`unknown model: ${modelId}`)
-    const dest = store.modelPath(model.file)
-    const job = jobs.start('model', model.name, { modelId: model.id })
-    entry.jobId = job.id
-    try {
-      try {
-        const size = (await fsp.stat(dest)).size
-        if (size > 1e8) {
-          jobs.finish(job, '文件已存在')
-          return { modelId, file: dest, bytes: size, skipped: true }
-        }
-      } catch {
-        // not there yet
-      }
-      const urls = MIRRORS.map((mirror) => modelUrl(model, mirror))
-      await downloadWithMirrors(urls, dest, {
-        signal,
-        expected: model.sizeHint,
-        job,
-        onProgress: (received, total) => jobs.progress(job, received, total),
-      })
-      const bytes = (await fsp.stat(dest)).size
-      if (model.sizeHint > 0 && bytes < model.sizeHint * 0.97) {
-        throw new Error(`文件偏小（${bytes} < ${model.sizeHint}），可能被截断`)
-      }
-      jobs.finish(job, `${model.name} ${(bytes / 1e9).toFixed(2)} GB`)
-      return { modelId, file: dest, bytes }
-    } catch (error) {
-      jobs.fail(job, error)
-      throw error
-    }
-  })
-}
-
 export async function uninstallBuild (store, buildId) {
+  if (!buildById(buildId)) throw new Error('未知运行时')
   const dir = path.join(store.binaryDir, buildId)
   await fsp.rm(dir, { recursive: true, force: true })
   if (store.activeBuild === buildId) {

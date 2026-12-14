@@ -91,6 +91,7 @@ function decode (b64) {
 
 function explain (error) {
   const text = String(error?.message || error)
+  if (/远端/.test(text)) return error
   if (/diffusion compute failed|RAM graph capacity|out of memory|failed to allocate/i.test(text)) {
     return new Error(`显存/内存预算不足：这次的分辨率或放大倍数超出了本机上限。把「放大倍数」降到 1.25、分辨率降到 512–640，或在面板里把「显存上限」调小后重启服务。原始错误：${text}`)
   }
@@ -132,19 +133,19 @@ async function persist (store, buffers, spec, extra = {}) {
 
 /** Poll one native job to completion, reporting progress back to the caller. */
 async function waitJob (server, jobId, timeoutMs, onProgress) {
-  const deadline = Date.now() + timeoutMs
+  const deadline = server.deadline ?? Date.now() + timeoutMs
   let last = null
   while (Date.now() < deadline) {
-    const job = await server.get(`/sdcpp/v1/jobs/${jobId}`, 20000)
+    const job = await server.get(`/sdcpp/v1/jobs/${encodeURIComponent(jobId)}`, 20000)
     last = job
     if (onProgress) onProgress(job)
     if (job.status === 'completed') return job
     if (job.status === 'failed' || job.status === 'cancelled') {
       throw new Error(`生成失败：${job.error || job.status}`)
     }
-    await new Promise((resolve) => setTimeout(resolve, 700))
+    await new Promise((resolve) => setTimeout(resolve, Math.min(700, deadline - Date.now())))
   }
-  throw new Error(`生成超时（${Math.round(timeoutMs / 1000)}s），最后状态 ${last?.status || 'unknown'}`)
+  throw new Error(`${server.deadline ? '远端' : ''}生成超时（${Math.round(timeoutMs / 1000)}s），最后状态 ${last?.status || 'unknown'}`)
 }
 
 /**
@@ -155,7 +156,7 @@ export async function generate (store, server, input, options = {}) {
   const spec = normalizeSpec(input)
   if (!spec.prompt && !spec.initImage) throw new Error('prompt 不能为空')
   const started = Date.now()
-  const timeoutMs = options.timeoutMs || 900000
+  const timeoutMs = server.deadline ? store.settings.timeoutSec * 1000 : options.timeoutMs || 900000
 
   if (spec.initImage) {
     const body = {

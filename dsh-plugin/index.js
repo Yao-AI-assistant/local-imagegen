@@ -53,12 +53,13 @@ export function apply (ctx, config = {}) {
     }
     console.log(`[local-imagegen] 控制 API: http://127.0.0.1:${boundPort} · 数据目录 ${store.root}`)
 
+    if (store.settings.mode !== 'local') return
     const builds = await installedBuilds(store)
     if (builds.every((build) => !build.installed)) {
       const hardware = await probeHardware().catch(() => null)
       const wanted = hardware?.recommended || 'win-cpu-x64'
       const build = builds.find((item) => item.id === wanted) || builds[0]
-      if (build) {
+      if (build && store.settings.mode === 'local') {
         console.log(`[local-imagegen] 首次运行，后台下载运行时 ${build.id}`)
         const install = installBuild(store, build.id, jobs)
         install.promise.catch((error) => {

@@ -14,7 +14,25 @@ import fsp from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { MODELS } from './catalog.js'
+// Preserve existing defaults and tool calls without a downloadable catalog.
+const legacyIds = new Map([
+  ['Anything-v5.0-PRT.safetensors', 'anything-v5'],
+  ['Chilloutmix-non-ema-fp16.safetensors', 'chilloutmix'],
+  ['AbsoluteReality_1.8.1_pruned.safetensors', 'absolute-reality'],
+  ['QteaMix-fp16.safetensors', 'qteamix'],
+  ['CuteYukiMix-v4.0.safetensors', 'cuteyukimix'],
+  ['v1-5-pruned-emaonly.safetensors', 'sd15-base'],
+])
+
+function files (dir, pattern) {
+  try {
+    return fs.readdirSync(dir, { withFileTypes: true })
+      .filter((entry) => entry.isFile() && pattern.test(entry.name)).map((entry) => entry.name).sort()
+  } catch (error) {
+    if (error.code === 'ENOENT') return []
+    throw error
+  }
+}
 
 export const PKG_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
 
@@ -56,7 +74,7 @@ export class Store {
           ? path.join(pkgRoot, 'data')
           : path.join(os.homedir(), '.dsh', 'local-imagegen'))
     this.settingsFile = path.join(this.root, 'settings.json')
-    this.settings = { sdPort: 12345, maxVram: 6, backend: '', threads: 0, ...readJson(this.settingsFile, {}), ...seeded }
+    this.settings = { mode: 'local', remoteUrl: '', timeoutSec: 900, sdPort: 12345, maxVram: 6, backend: '', threads: 0, ...seeded, ...readJson(this.settingsFile, {}) }
     delete this.settings.dataDir
     this.settings.dataDir = this.root
   }
@@ -66,14 +84,14 @@ export class Store {
   // folder outside the data root. Blank means the default inside it.
   get modelsDir () {
     const override = String(this.settings.modelsDir || '').trim()
-    return override && path.isAbsolute(override) ? path.resolve(override) : path.join(this.root, 'models')
+    return override && path.isAbsolute(override) ? path.resolve(override) : this.defaultModelsDir
   }
   get loraDir () { return path.join(this.root, 'loras') }
   get galleryDir () {
     const override = String(this.settings.galleryDir || '').trim()
     return override && path.isAbsolute(override) ? path.resolve(override) : path.join(this.root, 'gallery')
   }
-  get defaultModelsDir () { return path.join(this.root, 'models') }
+  get defaultModelsDir () { return path.join(this.root, 'checkpoints') }
   get defaultGalleryDir () { return path.join(this.root, 'gallery') }
   get logsDir () { return path.join(this.root, 'logs') }
   get cacheDir () { return path.join(this.root, 'cache') }
@@ -92,8 +110,9 @@ export class Store {
   }
 
   async patchSettings (patch) {
-    Object.assign(this.settings, patch)
-    await this.saveSettings()
+    const next = { ...this.settings, ...patch }
+    await writeJson(this.settingsFile, next)
+    this.settings = next
     return this.settings
   }
 
@@ -105,25 +124,29 @@ export class Store {
     return path.join(this.binaryDir, build, process.platform === 'win32' ? 'sd-server.exe' : 'sd-server')
   }
 
-  modelPath (fileName) { return path.join(this.modelsDir, fileName) }
-
-  /** Configured default model, else the first one already on disk. */
-  resolveDefaultModel () {
-    const configured = this.settings.defaultModelId
-    if (configured && MODELS.some((m) => m.id === configured)) return configured
-    const onDisk = this.installedModels()
-    const found = MODELS.find((m) => onDisk.includes(m.file))
-    return found ? found.id : ''
+  models () {
+    const dirs = [this.modelsDir]
+    if (this.modelsDir === this.defaultModelsDir) dirs.push(path.join(this.root, 'models'))
+    const found = new Map()
+    for (const dir of dirs) {
+      for (const file of files(dir, /\.(safetensors|ckpt|gguf)$/i)) {
+        if (!found.has(file)) found.set(file, {
+          id: legacyIds.get(file) || file, file, name: file, installed: true, path: path.join(dir, file),
+        })
+      }
+    }
+    return [...found.values()]
   }
 
-  installedModels () {
-    let names = []
-    try {
-      names = fs.readdirSync(this.modelsDir)
-    } catch {
-      return []
-    }
-    return names.filter((n) => n.toLowerCase().endsWith('.safetensors'))
+  findModel (id) { return this.models().find((m) => m.id === id || m.file === id) }
+  modelPath (file) { return this.findModel(file)?.path || path.join(this.modelsDir, path.basename(file)) }
+  installedModels () { return this.models().map((m) => m.file) }
+  loras () { return files(this.loraDir, /\.(safetensors|ckpt|gguf|pt)$/i) }
+
+  resolveDefaultModel () {
+    const models = this.models()
+    const id = this.settings.defaultModelId
+    return (models.find((m) => m.id === id || m.file === id) || models[0])?.id || ''
   }
 }
 

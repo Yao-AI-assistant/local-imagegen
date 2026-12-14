@@ -39,7 +39,8 @@ window.__ModuleLoader__.load({
 .li-btn-danger { color:#d4380d; }
 .li-input, .li-select, .li-textarea { font:inherit; font-size:12px; padding:5px 8px; border-radius:7px;
   border:1px solid var(--dsw-alias-border-secondary,rgba(127,127,127,.35));
-  background:var(--dsw-alias-bg-primary,transparent); color:inherit; box-sizing:border-box; }
+  background:var(--dsw-alias-bg-primary,rgba(127,127,127,.055)); color:var(--dsw-alias-text-primary,inherit); box-sizing:border-box; }
+.li-input:focus-visible, .li-select:focus-visible, .li-textarea:focus-visible { outline:2px solid var(--dsw-alias-accent-primary,#4f6ef7); outline-offset:1px; }
 .li-textarea { width:100%; min-height:64px; resize:vertical; font-family:inherit; }
 .li-input-num { width:76px; }
 .li-field { display:flex; flex-direction:column; gap:4px; }
@@ -179,6 +180,8 @@ window.__ModuleLoader__.load({
       const [gallery, setGallery] = useState([])
       const [viewer, setViewer] = useState(null)
       const [jobList, setJobList] = useState([])
+      const [connectionForm, setConnectionForm] = useState({ mode: 'local', remoteUrl: '', timeoutSec: 900 })
+      const [connectionMessage, setConnectionMessage] = useState('')
       const handledJobs = useRef(new Set())
 
       const [form, setForm] = useState({
@@ -219,6 +222,11 @@ window.__ModuleLoader__.load({
           return null
         }
       }, [form.modelId])
+
+      useEffect(() => {
+        if (!state?.settings) return
+        setConnectionForm({ mode: state.settings.mode || 'local', remoteUrl: state.settings.remoteUrl || '', timeoutSec: state.settings.timeoutSec || 900 })
+      }, [state?.settings?.mode, state?.settings?.remoteUrl, state?.settings?.timeoutSec])
 
       const refreshGallery = useCallback(async () => {
         try {
@@ -318,13 +326,15 @@ window.__ModuleLoader__.load({
       }
 
       const onGenerate = async () => {
-        if (!form.modelId) {
-          setError('先下载并选择一个模型')
+        if (settings.mode === 'local' && !form.modelId) {
+          setError('请先将自备 checkpoint 放入 checkpoints/ 并选择模型')
           return
         }
         setError('')
         const payload = {
           ...form,
+          expectedMode: settings.mode,
+          expectedUrl: settings.remoteUrl,
           prompt: form.prompt.trim(),
           seed: form.seed === '' ? undefined : Number(form.seed),
           hires: { enabled: form.hires, scale: form.hiresScale, steps: form.hiresSteps, denoisingStrength: form.hiresStrength },
@@ -363,8 +373,39 @@ window.__ModuleLoader__.load({
 
       return h('div', { className: 'li-root' },
 
-        /* ---------------------------------------------------------- 运行环境 */
         h('div', { className: 'li-card' },
+          h('div', { className: 'li-title' }, '连接模式'),
+          h('div', { className: 'li-grid' },
+            Field({ label: '模式', children: h('select', {
+              className: 'li-select', value: connectionForm.mode,
+              onChange: (event) => setConnectionForm((old) => ({ ...old, mode: event.target.value })),
+            }, h('option', { value: 'local' }, '本机'), h('option', { value: 'remote' }, '远端 sd-server')) }),
+            Field({ label: '远端基础地址', children: h('input', {
+              className: 'li-input li-mono', type: 'url', placeholder: 'http://<server-host>:12345',
+              value: connectionForm.remoteUrl,
+              onChange: (event) => setConnectionForm((old) => ({ ...old, remoteUrl: event.target.value })),
+            }) }),
+            Field({ label: '超时（秒，1–3600）', children: h('input', {
+              className: 'li-input li-input-num', type: 'number', min: 1, max: 3600,
+              value: connectionForm.timeoutSec,
+              onChange: (event) => setConnectionForm((old) => ({ ...old, timeoutSec: Number(event.target.value) })),
+            }) })),
+          h('div', { className: 'li-row' },
+            h('button', { className: 'li-btn', disabled: busy === 'remote-test', onClick: async () => {
+              setConnectionMessage('')
+              const result = await act('remote-test', '/api/server/test', { ...connectionForm, mode: 'remote' })
+              if (result?.ok) setConnectionMessage('连接测试成功（仅验证 /sdapi/v1/options）')
+            } }, '测试远端连接'),
+            h('button', { className: 'li-btn li-btn-primary', disabled: busy === 'connection-save', onClick: async () => {
+              setConnectionMessage('')
+              const result = await act('connection-save', '/api/settings', { ...connectionForm, remoteUrl: connectionForm.mode === 'local' ? '' : connectionForm.remoteUrl })
+              if (result?.ok) { setConnectionMessage('连接设置已保存'); refresh() }
+            } }, '保存连接设置')),
+          connectionMessage ? h('div', { className: 'li-sub' }, connectionMessage) : null,
+          settings.mode === 'remote' ? h('div', { className: 'li-warn' }, `远端：${settings.remoteUrl}。提示词和输入图会发送到该服务器；不连通时会报错，不会切回本机。远端裸服务仅限可信局域网。`) : null),
+
+        /* ---------------------------------------------------------- 运行环境 */
+        settings.mode === 'local' ? h('div', { className: 'li-card' },
           h('div', { className: 'li-row-between' },
             h('div', { className: 'li-title' }, '运行环境',
               server?.state === 'ready' ? Chip({ children: 'sd-server 运行中', tone: 'ok' })
@@ -466,7 +507,7 @@ window.__ModuleLoader__.load({
           server?.port ? h('div', { className: 'li-sub li-mono' }, `服务端口 127.0.0.1:${server.port}${server.modelName ? ` · 已载入 ${server.modelName}` : ''}`) : null,
           server?.lastError ? h('div', { className: 'li-err' }, server.lastError) : null,
           server?.logs?.length ? h('div', { className: 'li-log' }, server.logs.slice(-6).join('\n')) : null,
-          h('div', { className: 'li-sub li-mono' }, `数据目录 ${state?.dataDir || ''}`)),
+          h('div', { className: 'li-sub li-mono' }, `数据目录 ${state?.dataDir || ''}`)) : null,
 
         /* ------------------------------------------------------------- 存储 */
         h('div', { className: 'li-card' },
@@ -502,56 +543,29 @@ window.__ModuleLoader__.load({
               `当前 模型 ${state?.modelsDir || ''} · 图片 ${state?.galleryDir || ''}`))),
 
         /* ------------------------------------------------------------- 模型 */
-        h('div', { className: 'li-card' },
+        settings.mode === 'local' ? h('div', { className: 'li-card' },
           h('div', { className: 'li-row-between' },
             h('div', { className: 'li-title' }, '模型', Chip({ children: `${installed.length}/${(state?.models || []).length}` })),
-            h('div', { className: 'li-sub' }, 'SD1.5 单文件 safetensors · 下载后可离线使用')),
-          (state?.models || []).map((model) => {
-            const dlJob = jobFor('model', 'modelId', model.id)
-            const downloading = dlJob?.state === 'running'
-            return h('div', { key: model.id, className: 'li-model' },
+            h('div', { className: 'li-sub' }, `自备模型放入 ${state?.defaultModelsDir || 'checkpoints/'}；LoRA 放入 loras/。旧 models/ 文件继续识别。`)),
+          (state?.models || []).map((model) => h('div', { key: model.id, className: 'li-model' },
               h('div', { style: { flex: '1 1 auto', minWidth: 0 } },
-                h('div', null, model.name, ' ', model.installed ? Chip({ children: '已安装', tone: 'ok' }) : Chip({ children: formatGB(model.sizeHint) })),
-                h('div', { className: 'li-sub' }, model.note || model.file),
-                DownloadStatus({ job: dlJob })),
-              h('div', { className: 'li-row' },
-                model.installed
-                  ? h('button', {
-                    className: 'li-btn',
-                    onClick: async () => { await act('def', '/api/settings', { defaultModelId: model.id }); refresh() },
-                  }, settings.defaultModelId === model.id ? '默认模型' : '设为默认')
-                  : h('button', {
-                    className: 'li-btn li-btn-primary',
-                    disabled: downloading || busy === `dl-${model.id}`,
-                    onClick: async () => {
-                      if (downloading) return
-                      await act(`dl-${model.id}`, '/api/model/download', { id: model.id })
-                      refresh()
-                    },
-                  }, downloading
-                    ? `下载中${dlJob?.percent ? ` ${Math.round(dlJob.percent)}%` : '…'}`
-                    : dlJob?.state === 'failed' ? '重试下载' : '下载'),
-                model.installed
-                  ? h('button', {
-                    className: 'li-btn li-btn-danger',
-                    disabled: busy === `del-${model.id}`,
-                    onClick: async () => { await act(`del-${model.id}`, '/api/model/delete', { id: model.id }); refresh() },
-                  }, '删除')
-                  : null))
-          })),
+                h('div', null, model.name, ' ', Chip({ children: '已安装', tone: 'ok' })),
+                h('div', { className: 'li-sub' }, model.file)),
+              h('button', { className: 'li-btn', onClick: async () => { await act('def', '/api/settings', { defaultModelId: model.id }); refresh() } },
+                settings.defaultModelId === model.id ? '默认模型' : '设为默认')))) : null,
 
         /* ------------------------------------------------------------- 生成 */
         h('div', { className: 'li-card' },
           h('div', { className: 'li-row-between' },
             h('div', { className: 'li-title' }, '生成'),
-            h('div', { className: 'li-row' },
+            settings.mode === 'local' ? h('div', { className: 'li-row' },
               h('span', { className: 'li-sub' }, '模型'),
               h('select', {
                 className: 'li-select',
                 value: form.modelId,
                 onChange: set('modelId'),
               },
-              ...(installed.length ? installed.map((m) => h('option', { key: m.id, value: m.id }, m.name)) : [h('option', { key: 'none', value: '' }, '无可用模型')])))),
+              ...(installed.length ? installed.map((m) => h('option', { key: m.id, value: m.id }, m.name)) : [h('option', { key: 'none', value: '' }, '无可用模型')]))) : null),
 
           h('textarea', {
             className: 'li-textarea',

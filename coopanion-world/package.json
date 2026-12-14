@@ -2,7 +2,7 @@
   "name": "cortico-world-local-imagegen",
   "version": "0.3.0",
   "type": "module",
-  "description": "Local image generation for Cortico: stable-diffusion.cpp sd-server runtime, SD1.5 checkpoints, a generate panel and a gallery.",
+  "description": "Image generation for Coopanion with local or remote sd-server, user-provided checkpoints and LoRAs, and a local gallery.",
   "license": "MIT",
   "engines": {
     "node": ">=22"

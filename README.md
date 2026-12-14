@@ -1,112 +1,81 @@
 # local-imagegen
 
-本地版 Stable Diffusion 出图,给两个宿主用:一个 **DSH 插件**、一个 **Coopanion World**。
-不调云端 API,不要 API key,每张图不花钱——全部跑在自己的机器上,后端是
-[stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp)(ggml)。
-纯 CPU 能跑,有 Vulkan / CUDA / ROCm 的显卡会快很多。
+Stable Diffusion 本机生图插件，提供 DeepSeek Harness（DSH）和 Coopanion World 两个版本。两端都支持本机 `sd-server` 和用户指定的远端 `sd-server`；远端地址必须显式配置，不可用时会报告连接或超时错误，不会回退到本机。
 
-> Local Stable Diffusion image generation for two hosts: a **DSH plugin** and a
-> **Coopanion World**. No cloud API, no key, no per-image cost. Everything runs locally
-> through [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp).
+| 目录 | 宿主 | 安装入口 |
+|---|---|---|
+| [dsh-plugin/](dsh-plugin/README.md) | DSH | 插件 bundle |
+| [coopanion-world/](coopanion-world/README.md) | Coopanion | World 扩展 |
 
-## 两个版本
-
-| 目录 | 宿主 | 装在哪 | 用法 |
-| --- | --- | --- | --- |
-| [`dsh-plugin/`](dsh-plugin) | DeepSeek Harness(DSH) | DSH 的插件目录 | 设置 → 本地生图 面板 + 三个 agent 工具 |
-| [`coopanion-world/`](coopanion-world) | Coopanion(桌宠) | Coopanion 的 extensions 目录 | World 面板「运行时与模型 / 画廊」+ 两个工具 |
-
-两边共用同一套核心(runtime 安装、模型下载、`sd-server` 监管、生成),
-差别只在外壳;`dsh-plugin/lib/host/` 和 `coopanion-world/src/core/` 是同一份代码的两处副本,
-改一边记得同步另一边。
-
-## 它能做什么
-
-- **模型**:从 Hugging Face 镜像下 SD 1.5 单文件权重(`anything-v5`、`chilloutmix`、
-  `absolute-reality`、`qteamix`、`cuteyukimix`、`sd15-base`),或者自己把 `.safetensors`
-  丢进模型目录。同一时间只加载一个模型,换模型会重启本地服务。
-- **运行时**:第一次用的时候按显卡自动下对应的 `sd.cpp` 构建(Win 上 Vulkan / CUDA 12 / CPU / ROCm),
-  也可以手动在面板里选。
-- **出图**:文生图;图生图(带参考图和去噪强度);hires fix(第二轮 img2img,1.1–4×)。
-- **LoRA**:`data/loras` 里的 `*.safetensors` 会通过 `--lora-model-dir` 交给运行时。
-- **画廊**:每张图都写进 `data/gallery`,旁边一个同名 `.json` 存提示词、种子和全部参数,随时能复现。
+两个外壳分别维护同一套 `stable-diffusion.cpp` 相关能力；修改时需检查两端。两端生成的图和元数据保存在本机 gallery。远端模式会向远端发送提示词、参数和图生图/遮罩输入图。
 
 ## 安装
 
-### 让 AI 帮你装
+### DSH
 
-把下面对应的那一段整段粘给你的 agent——DSH 里那个,或者能开 shell 的桌宠——
-它会自己去 clone、放位置、启用。装完你再刷新页面/重载就行。
+在 DSH Agent 中，从此目录安装并启用 bundle：
 
-**DSH**(粘给 DSH 里的 agent):
-
-```
-把这个仓库 https://github.com/Yao-AI-assistant/local-imagegen 克隆到你自己的目录,
-然后用 plugin_manager 安装其中的 dsh-plugin 子目录并启用:
-plugin_manager { action: "install_bundle", target: "<克隆路径>/dsh-plugin" }
-plugin_manager { action: "set_bundle", target: "@local/local-imagegen", enabled: true }
-装完告诉我刷新页面、打开「设置 → 本地生图」。
-```
-
-**Coopanion**(粘给桌宠或任意能操作文件的 agent):
-
-```
-把这个仓库 https://github.com/Yao-AI-assistant/local-imagegen 克隆到本地,
-把其中的 coopanion-world 目录复制(或用 junction 链接)到 Coopanion 的
-data/extensions/node_modules/cortico-world-local-imagegen,
-然后在扩展页启用「本地生图」,告诉我打开 World 面板里的「运行时与模型」。
-```
-
-### 手动装
-
-**DSH**:
-
-```
-plugin_manager { action: "install_bundle", target: "<dsh-plugin 的绝对路径>" }
+```text
+plugin_manager { action: "install_bundle", target: "<本仓库绝对路径>/dsh-plugin" }
 plugin_manager { action: "set_bundle", target: "@local/local-imagegen", enabled: true }
 ```
 
-刷新页面,打开 **设置 → 本地生图**。
+刷新 DSH 页面，打开「设置 → 本地生图」。也可在 Agent 中让其克隆本仓库，并按上面命令安装。使用说明见 [DSH README](dsh-plugin/README.md)。
 
-**Coopanion**:把 `coopanion-world/` 放进 Coopanion 的 `data/extensions/node_modules/`
-（或者软链接过去,目录名用 `cortico-world-local-imagegen`),在扩展页启用,
-World 里就会出现「运行时与模型」「画廊」两个面板。
-细节见 [`coopanion-world/README.md`](coopanion-world/README.md)。
+### Coopanion World
 
-第一次运行会在包旁边建一个 `data/` 目录并下运行时构建(约 30–90 MB)。
-权重**不带在仓库里**,在面板里挑一个点下载(每个 1.5–2.5 GB)。
+将 `coopanion-world/` 复制或链接到 Coopanion 的 `data/extensions/node_modules/cortico-world-local-imagegen`，在扩展页启用「本地生图」，再打开 World 面板「运行时与模型」。需要 Node.js 22 或更新版本。详细配置见 [World README](coopanion-world/README.md)。
 
-## 数据目录
+## 模型与链接
 
+本插件不提供模型下载入口，也不随仓库分发权重。用户需自行取得并确认授权，将底模放入 `checkpoints/`、LoRA 放入 `loras/`。旧 `models/`、既有模型文件和旧模型 ID 继续兼容；升级不移动、不删除权重。远端模式使用远端服务已加载的模型，不需要在客户端安装运行时或模型。
+
+| 系列 | 模型获取参考 | 备注 |
+|---|---|---|
+| SD 1.5 | [Stable Diffusion v1.5（官方模型卡）](https://huggingface.co/stable-diffusion-v1-5/stable-diffusion-v1-5) | 单文件 checkpoint 兼容性取决于 `sd-server` 构建及模型格式 |
+| SDXL 1.0 | [SDXL Base 1.0（官方模型卡）](https://huggingface.co/stabilityai/stable-diffusion-xl-base-1.0) | 对显存/内存需求更高 |
+| Illustrious XL | [Illustrious XL（模型作者页面）](https://huggingface.co/OnomaAIResearch/Illustrious-xl-early-release-v0) | 第三方权重；逐项阅读作者许可 |
+| LoRA | [Hugging Face 模型搜索](https://huggingface.co/models?pipeline_tag=text-to-image&search=LoRA) | 需与底模系列匹配；逐项确认许可 |
+| 运行时 | [stable-diffusion.cpp Releases](https://github.com/leejet/stable-diffusion.cpp/releases) | 使用 `sd-server`，不是 `sd-cli` |
+
+以上链接用于查找来源，不代表插件可验证权重质量、许可或每个格式都能被所选构建读取。
+
+## 远端服务
+
+两端都在面板中选择「远端 sd-server」，输入完整 HTTP(S) 基础地址并设置超时，先测通再保存。默认超时 900 秒，允许 1–3600 秒。测试会读取 `/sdapi/v1/options`；单次测试成功只证明该路由可达，文生图、图生图和遮罩还取决于服务器对应 API 是否兼容。远端连接断开或 API 返回错误时会显示错误，不会在本机启动服务或静默回退。
+
+示例（Docker Hub/GHCR 官方项目镜像；按所用镜像版本、GPU runtime 和模型文件路径调整）：
+
+```sh
+docker run --rm --init \
+  -v "$PWD/models:/models:ro" \
+  -p 12345:1234 \
+  --entrypoint /sd-server \
+  ghcr.io/leejet/stable-diffusion.cpp:master-cuda \
+  -m /models/sd15.safetensors --listen-ip 0.0.0.0 --listen-port 1234
 ```
-data/
-  settings.json      用的构建、端口、显存上限、后端、默认模型
-  bin/<build-id>/    sd-server.exe + DLL
-  models/            *.safetensors 权重
-  loras/             LoRA
-  gallery/           生成的 PNG + 同名 JSON
-  logs/              sd-server 的 stdout / stderr
-  cache/downloads/   断点续传用的 *.part
-```
 
-包放在可写的位置时 `data/` 就在包旁边;装在只读位置时退到用户目录。
-`settings.json` 里的 `dataDir` 可以把它钉在任意绝对路径——两份可以共用一个模型库,
-省一次 2 GB 的下载。
+`--listen-ip 0.0.0.0` 会让容器端口对宿主网络可达。设置宿主机防火墙仅允许可信局域网来源；DSH/Coopanion 连接时填宿主可达地址，例如 `http://<server-host>:12345`。若需在公网或跨不可信网络访问，请在可信网络边界前配置认证与 HTTPS 反向代理。`sd-server` 自身不提供鉴权，裸服务仅限可信局域网，不要直接暴露公网。官方容器用法参见 [stable-diffusion.cpp Docker 文档](https://github.com/leejet/stable-diffusion.cpp/blob/master/docs/docker.md)。
 
-## 端口
+## 8 GB 显存起步参数
 
-`sd-server` 默认监听 `127.0.0.1:12345`(稳定扩散那边的惯例端口)。
-**两个宿主同时开时会把端口撞掉**:把其中一边 `settings.json` 里的 `sdPort` 改成别的
-(比如 Coopanion 那份用 `12346`),改完重启宿主。Coopanion 面板的「高级」里能看到当前用的端口。
+以下是降低显存压力的起点，不保证所有 GPU、驱动、采样器和权重组合都能运行；出现 OOM 时先减少尺寸/批次或改用更低精度量化权重。插件提供尺寸、步数、批次等生图参数，服务启动的高级额外参数须与实际 `sd-server --help` 一致。
 
-## 要求与限制
+| 系列 | 起步建议 | 备注 |
+|---|---|---|
+| SD 1.5 | 512×512、batch 1、20–28 steps；显存允许再升到 640–768 方图 | 可先用 FP16 checkpoint；尽量不启用 hires |
+| SDXL / Illustrious | 先试 768×768、batch 1、20–30 steps；显存不足降到 640×640 或采用更低精度量化权重 | 8 GB 处于紧张区间，受权重格式、VAE、后端影响明显；1024 方图未必可运行 |
 
-- **只支持 SD 1.5。** SDXL 对显存的要求远超核显,这个是刻意的。
-- **核显超过 640×640 容易爆显存。** 所以 hires 默认 1.25;有独显可以把面板里的显存上限调高,
-  分配失败就调低。
-- Windows 有完整的运行时构建;macOS / Linux 的 `sd.cpp` 也有官方构建,但目录里现在只有 Windows 的地址。
-- 权重有自己的许可,和这个仓库的 MIT 不是一回事——商用或再分发之前自己逐个看清楚。
+`--diffusion-fa` 在上游文档和讨论中有记录，部分版本把它作为旧式别名；使用固定构建前仍应查该构建的 `sd-server --help`。`--clip-on-cpu` 未能从当前仓库锁定的运行时源码/二进制现场核实，因此这里不把它作为可用参数，也不将其写进示例。上游参数会随版本调整，见 [上游项目](https://github.com/leejet/stable-diffusion.cpp) 和 [flash attention 讨论](https://github.com/leejet/stable-diffusion.cpp/discussions/2281)。
+
+## 安全与数据
+
+远端连接没有内置鉴权；只连接可信 LAN 服务。检查模型许可后再使用或分发。运行时、模型权重、生成图片和日志均不属于源码发布内容；不要将这些产物提交到仓库。
+
+## 验证与发布
+
+在仓库根目录执行双端静态检查、端到端模拟回归和 npm pack 清单审查。真实模型推理需用户自己的运行时、权重和硬件；模拟结果不能视作真实生图验证。仓库不自动安装、启用宿主插件，不操作远端主机，也不推送提交。
 
 ## 许可
 
-插件代码 MIT,见 [LICENSE](LICENSE)。第三方运行时和模型权重各有各的条款。
+仓库代码采用 MIT 许可，见 [LICENSE](LICENSE)。运行时、模型权重和第三方依赖按各自条款使用。

@@ -1,76 +1,61 @@
-# local-imagegen
+# local-imagegen for DSH
 
-Local Stable Diffusion image generation as a DSH plugin. No cloud API, no API key, no cost per image.
-
-The plugin ships a small control panel under **Settings → 本地生图** and three agent tools. Everything runs on your own machine through [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp) (ggml), so a plain CPU works, and a Vulkan / CUDA / ROCm GPU makes it fast.
-
-Measured on a Ryzen 7 6800U + Radeon 680M (Vulkan, SD 1.5, 512×512): **20 steps ≈ 50 s**, 10 steps ≈ 28 s, img2img 8 steps ≈ 25 s. A discrete NVIDIA card is roughly an order of magnitude faster.
-
-## What it does
-
-- **Models** – download SD 1.5 single-file checkpoints (`anything-v5`, `chilloutmix`, `absolute-reality`, `qteamix`, `cuteyukimix`, `sd15-base`) from a Hugging Face mirror, or drop your own `.safetensors` into the model folder. Only one model lives in memory at a time; switching restarts the local server.
-- **Runtime** – the matching `sd.cpp` build is downloaded automatically on first use (Vulkan / CUDA 12 / CPU / ROCm 10.1 on Windows), or chosen by hand in the panel.
-- **Generation** – text-to-image, image-to-image with a reference picture and denoising strength, and hires fix (a second img2img pass at 1.1–4×).
-- **LoRA** – put `*.safetensors` files in `data/loras`; the folder is passed to the runtime with `--lora-model-dir`.
-- **Gallery** – every image is written to `data/gallery` with a sidecar `.json` holding the prompt, seed and full parameter set, so anything can be reproduced.
+A DSH plugin for image generation with stable-diffusion.cpp. Use a local `sd-server` or explicitly configure a remote server. Remote mode reports connection, HTTP and timeout failures and never starts a local server or silently falls back. The settings panel lives under **Settings → 本地生图**.
 
 ## Install
 
-Inside DSH, ask the agent to install the bundle from this directory, or:
+From the DSH agent, install the bundle from this directory and enable it:
 
-```
-plugin_manager { action: "install_bundle", target: "<absolute path to this folder>" }
+```text
+plugin_manager { action: "install_bundle", target: "<absolute path>/dsh-plugin" }
 plugin_manager { action: "set_bundle", target: "@local/local-imagegen", enabled: true }
 ```
 
-Then reload the web page and open **Settings → 本地生图**.
+Refresh the DSH page and open **Settings → 本地生图**. The bundle requires a DSH version that supports this package manifest and its declared dependencies.
 
-### Let an agent do it
+## Local mode
 
-Paste this into the DSH agent and it clones and installs the plugin by itself:
+Local mode is the default. Install a runtime build from the panel, place your own checkpoint files in `data/checkpoints/` and LoRAs in `data/loras/`, select a model and start the server. Recognized checkpoint extensions are `.safetensors`, `.ckpt`, and `.gguf`; actual support depends on the selected stable-diffusion.cpp build and model architecture. Existing `data/models/` files and known model IDs remain recognized. Existing files are not moved or deleted. An absolute `modelsDir` setting may point to an existing model directory.
 
-```
-把这个仓库 https://github.com/Yao-AI-assistant/local-imagegen 克隆到你自己的目录,
-然后用 plugin_manager 安装其中的 dsh-plugin 子目录并启用:
-plugin_manager { action: "install_bundle", target: "<克隆路径>/dsh-plugin" }
-plugin_manager { action: "set_bundle", target: "@local/local-imagegen", enabled: true }
-装完告诉我刷新页面、打开「设置 → 本地生图」。
-```
+The local server binds to `127.0.0.1` by default. Runtime installs and model weights are separate: this plugin no longer offers bundled checkpoint downloads. Get weights from their authors and verify their licenses. See the [project model table](../README.md#模型与链接).
 
-First run creates `data/` next to this package and downloads a runtime build (~30–90 MB). Model files are **not** bundled; pick one in the panel and press download (1.5–2.5 GB each).
+## Remote mode
+
+In the panel choose **Remote sd-server**, enter its base URL, set the timeout, test the connection and save. Timeout defaults to 900 seconds and accepts 1–3600 seconds. The test requests `GET /sdapi/v1/options`; test success confirms only that route responds. Text generation uses the stable-diffusion.cpp async API (`/sdcpp/v1/img_gen`, `/sdcpp/v1/jobs/{id}`); image-to-image and mask inpainting use `/sdapi/v1/img2img`. The remote service must support the routes used by your operation.
+
+Remote mode uses the model already loaded on the server. Prompts, generation parameters, and any input/mask image are sent to the configured endpoint. Runtime install and local start/stop actions are unavailable in remote mode. HTTP errors, disconnects and timeouts are reported; the plugin does not switch to local generation. A timeout stops waiting locally, but the server may still finish the request.
+
+`sd-server` has no built-in authentication. Use only a trusted LAN, or put an authenticated HTTPS proxy at the network boundary; never expose the bare service to the public internet. A Docker launch example and the 8 GB SD 1.5 / SDXL / Illustrious starting settings are in the [project README](../README.md#远端服务).
 
 ## Data layout
 
-```
+```text
 data/
-  settings.json      chosen build, port, maxVram, backend, default model
-  bin/<build-id>/    sd-server.exe + DLLs
-  models/            *.safetensors checkpoints
-  loras/             LoRA files
-  gallery/           generated PNG + JSON sidecars
-  logs/              sd-server stdout/stderr
-  cache/downloads/   resumable *.part files
+  settings.json      mode, remoteUrl, timeoutSec, local runtime settings
+  bin/<build-id>/    local sd-server binary and libraries
+  checkpoints/       user-supplied base checkpoints
+  models/            legacy checkpoint directory (kept for compatibility)
+  loras/             user-supplied LoRA files
+  gallery/           generated PNG and JSON metadata
+  logs/              local server logs
+  cache/downloads/   resumable runtime download parts
 ```
 
-`data/` is writable-next-to-the-package when the package lives somewhere writable (that is what makes the folder portable). Installed from a read-only location, the plugin falls back to `~/.dsh/local-imagegen`. Set `dataDir` in `settings.json` to pin it anywhere.
+Set `dataDir` to an absolute path in settings to keep data elsewhere. `mode` is `local` by default; `remoteUrl` is the remote base URL and `timeoutSec` is the request timeout in seconds. The panel persists these settings. The local control API binds to loopback.
 
 ## Agent tools
 
-| Tool | Purpose |
-| --- | --- |
-| `local_imagegen_status` | GPU/CPU detection, chosen backend, installed models, server state, data directory |
-| `local_imagegen_models` | `list` / `download` / `delete` a model, `install-build` a runtime |
-| `local_imagegen_generate` | prompt, negative prompt, size, steps, cfg, sampler, scheduler, seed, batch, `initImage` + `strength`, `hires` + `hiresScale` / `hiresSteps` / `hiresStrength` |
+- `local_imagegen_status`: show mode, endpoint reachability, installed checkpoints/LoRAs, runtime and server state.
+- `local_imagegen_models`: inspect local model/runtime state. Legacy model download and delete operations are disabled.
+- `local_imagegen_generate`: text-to-image or image-to-image generation; accepts the documented prompt and sampling options.
 
-`local_imagegen_generate` returns absolute PNG paths and the seeds used.
+## Migration
 
-## Requirements and limits
-
-- **SD 1.5 only.** SDXL needs far more VRAM than an iGPU has; the catalog is deliberately SD 1.5.
-- **Integrated GPUs run out of memory above ~640×640.** Hires scale defaults to 1.25 for that reason. Raise `maxVram` in the panel if you have a discrete card; lower it if allocation fails.
-- Windows is fully supported. macOS/Linux builds of `sd.cpp` are published too, but only the Windows asset URLs are in the catalog today.
-- The panel talks to a `127.0.0.1` control API on ports 31234–31253, so it works in any browser on the same machine. Nothing is exposed to the network.
+1. Update the plugin source/package in place through your normal DSH bundle workflow.
+2. Keep the existing `data/models/` directory and its files. The plugin scans it for compatibility alongside the new `data/checkpoints/` directory; when names collide, the new checkpoint directory takes precedence.
+3. Put any newly acquired checkpoint in `data/checkpoints/` and LoRAs in `data/loras/`.
+4. Existing local settings continue in local mode unless `mode` explicitly says `remote`. To migrate to remote, enter and test the address before saving.
 
 ## License
 
-Plugin code: MIT. Model weights keep their own licenses — check each model page before redistributing anything you generate or download.
+Plugin code is MIT licensed. Runtime builds and model weights have separate licenses. Review model terms before use or redistribution.

@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Local Stable Diffusion image generation for DSH: manages stable-diffusion.cpp binaries and SD1.5 checkpoints, supervises a local server, and exposes generation tools plus a control panel.",
+  "description": "Local or remote stable-diffusion.cpp image generation for DSH, with user-provided checkpoints and LoRAs.",
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",
@@ -34,5 +34,8 @@
   "license": "MIT",
   "dependencies": {
     "@deepseek-ai/dsh-tools": "^0.1.2-alpha.2"
+  },
+  "engines": {
+    "dsh": ">=0.1.2-alpha.2 <0.3.0-0 || 0.3.0-rc.2"
   }
 }

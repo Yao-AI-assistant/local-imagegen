@@ -1,44 +1,41 @@
 # local-imagegen
 
-在本机跑 Stable Diffusion 1.5，不联网、不需要 API key、不按张计费。
+通过 stable-diffusion.cpp 生成图片，支持本机运行和显式配置的远端 sd-server。远端提示词、参数和输入图片会发送到所填地址；无鉴权的远端服务只限可信局域网。
 
-## 它做什么
+## 功能
 
-- **运行环境**：按你的显卡自动挑 stable-diffusion.cpp 构建（NVIDIA→CUDA 12，有 Vulkan→Vulkan，都没有→纯 CPU），首次运行自动下载解压到数据目录。
-- **模型**：SD1.5 单文件 `.safetensors`，内置 Anything V5 / ChilloutMix / AbsoluteReality / QteaMix / CuteYukiMix / SD1.5 官方六个入口，一个按钮下载，下载后可完全离线。也可以把自己的 `.safetensors` 直接丢进 `models/`。
-- **生成**：文生图、图生图（上传参考图 + 重绘幅度）、高清修复（生成后二次 img2img 放大）、提示词 / 负向提示词 / 尺寸 / 步数 / CFG / 采样器 / 调度器 / 种子 / 批量。
-- **画廊**：最近 48 张，点开看参数，可单张删除；每张图旁边有同名 `.json` 记录完整参数。
+- 本机运行时安装与管理；默认监听 `127.0.0.1:12345`。
+- 文生图、图生图、遮罩重绘、高清修复和画廊。
+- 自备 checkpoint 放入 `data/checkpoints/`，LoRA 放入 `data/loras/`。兼容已有 `data/models/` 文件和旧模型 ID；不会移动或删除权重。
+- 远端模式测试 `GET /sdapi/v1/options`，文生图使用 `/sdcpp/v1/img_gen` 与 `/sdcpp/v1/jobs/{id}`，图生图和遮罩重绘使用 `/sdapi/v1/img2img`。连接错误、HTTP 错误和超时会显示，不会回退到本机。
 
-## 数据在哪
+## 数据目录
 
-一个目录装下全部内容，拷走即可迁移：
-
+```text
+<插件目录>/data/            默认（可写时）
+~/.dsh/local-imagegen/      插件目录只读时回退
+  bin/<build-id>/           本机 sd-server 与运行库
+  checkpoints/              自备底模
+  models/                   旧目录兼容
+  loras/                    自备 LoRA
+  gallery/                  图片与 JSON 参数
+  logs/ cache/downloads/    本机服务日志与运行时下载临时文件
 ```
-<插件目录>/data/            ← 默认（目录可写时）
-~/.dsh/local-imagegen/      ← 插件装在只读位置时回退
-  bin/<build-id>/           sd-server.exe 等二进制
-  models/                   *.safetensors
-  loras/                    LoRA（自动作为 --lora-model-dir 传入）
-  gallery/                  生成结果 + .json 参数
-  logs/  cache/downloads/   日志与下载中间文件
-```
 
-在 `data/settings.json` 里写 `{"dataDir": "D:/ai/local-imagegen"}` 可以改到任意位置。
+可在 `data/settings.json` 配置 `dataDir`、绝对路径 `modelsDir`、`mode`、`remoteUrl` 和 `timeoutSec`。默认 `mode` 为 `local`，超时默认 900 秒，范围 1–3600 秒。
 
-## 给 Agent 用的工具
+## Agent 工具
 
 | 工具 | 用途 |
-| --- | --- |
-| `local_imagegen_status` | 硬件、后端、已装构建、已装模型、服务状态 |
-| `local_imagegen_models` | `list` / `download` / `delete` / `install-build` |
-| `local_imagegen_generate` | 文生图 / 图生图 / 高清修复，返回 PNG 绝对路径 |
+|---|---|
+| `local_imagegen_status` | 硬件、运行时、模型及连接状态；远端可用 `test=true` 测试 |
+| `local_imagegen_models` | `list` / `install-build`；checkpoint 下载和删除入口已关闭 |
+| `local_imagegen_generate` | 文生图、图生图和高清修复 |
 
-## 端口
+## 获取模型
 
-面板与宿主之间是一条只监听 `127.0.0.1` 的 HTTP 控制接口，端口从 `31234` 起自动找一个空的（面板会自行探测）。sd-server 自己的端口默认 `12345`。
+本插件不下载或分发权重。自行从模型作者获取，放到 `checkpoints/` 与 `loras/`，并确认相应许可。SD 1.5、SDXL、Illustrious XL 的来源参考与 8 GB 显存起步参数见[仓库总说明](../../README.md#模型与链接)。
 
-## 已知边界
+## 许可
 
-- 只为能跑 512×512–768×768 的 SD1.5 系模型设计；SDXL 在 12GB 共享内存的核显上不现实。
-- AMD 的 XDNA NPU 目前没有任何本地推理后端支持，所以本插件只用 CPU / Vulkan / CUDA。
-- 高清修复是我们自己做的第二遍 img2img，不用 sd.cpp 内置的 `hires` 块——后者在 512→1024 上实测十分钟不收敛。
+插件代码采用 MIT。运行时和模型权重各自遵循其许可条款。

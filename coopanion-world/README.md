@@ -1,83 +1,43 @@
 # 本地生图 · Coopanion World
 
-给 [Coopanion](https://github.com/Yao-AI-assistant) 桌宠用的本地出图 World。
-后端是 [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp)(ggml),
-不联网、不要 API key,图片和提示词都留在自己机器上。
+通过 [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp) 在本机或指定的远端 `sd-server` 生成图片。面板支持文生图、图生图、遮罩重绘和画廊。工具 `local_image_status` 查看状态，`local_image_generate` 返回单张图片附件（上限 5 MiB）。
 
-和仓库里的 [`dsh-plugin/`](../dsh-plugin) 是同一套核心的两个壳:
-runtime 安装、模型下载、`sd-server` 监管、生成逻辑一样,这里换成了 Coopanion 的
-World 接口和面板。
+## 启用
 
-## 面板
+将本目录复制或链接到 Coopanion 的 `data/extensions/node_modules/cortico-world-local-imagegen`，在扩展页启用「本地生图」。打开「运行时与模型」，选择出图位置。需要 Node.js 22 或更新版本。
 
-装好后 World 里有四个入口(面板三个、工具两个):
+## 本机（默认）
 
-- **出图** — 文生图 / 图生图 / 遮罩重绘三合一。左边写提示词和参数,右边出预览;
-  点「开始出图」会自己把 `sd-server` 拉起来,出完的图留在画廊。
-- **运行时与模型** — 选运行时构建(Vulkan / CPU / CUDA),挑一张 SD 1.5 底模下载,
-  看服务状态;「高级」里有当前端口、显存上限、CPU 线程数。
-- **画廊** — 这个 World 生成过的图,点开看大图;每张图旁边一个同名 `.json` 存提示词、
-  种子和全部参数。
-- **工具** — `local_image_status`(看运行时、模型、服务状态)、
-  `local_image_generate`(出图,返回图片附件)。
+1. 按设备安装 Windows x64 运行时。此操作会访问 GitHub 下载官方构建。
+2. 将自备底模放入 `checkpoints/`，LoRA 放入 `loras/`。请使用可信、有权使用的权重。World 不提供模型下载。
+3. 点「重新扫描」并设定默认底模，然后在「出图」面板生成。World 会按需启动本机 `sd-server` 并传入 LoRA 目录。目录仅扫描顶层普通文件，识别 `.safetensors`、`.ckpt` 和 `.gguf`，实际兼容性取决于运行时和模型架构。
 
-图也可以由桌宠那边直接要,不用人蹲在面板前点按钮。
+旧 `models/` 中的底模及原有六个模型 ID 仍可用。同名时优先使用 `checkpoints/`，不会搬移或删除文件。设置 `modelsDir` 绝对路径后只扫描指定目录。工具可通过 `modelId` 指定扫描到的文件名（含扩展名）。
 
-## 安装
+本机默认监听 `127.0.0.1:12345`。同时运行多个实例时，给各实例分配不同的 `sdPort`，保存后重启。修改本机运行时或设备后，先停止本机服务，再重新出图。
 
-### 让 AI 帮你装
+## 远端
 
-把下面这段粘给能操作本机文件的 agent:
+1. 若本 World 的本机服务正在运行，先在「出图」中停止它。准备好已加载模型的远端 `sd-server`。
+2. 选择「远端 sd-server」，填写 HTTP(S) 基础地址，例如 `http://<server-host>:12345`。不支持 URL 账号密码、查询参数、片段或重定向。
+3. 设定超时，点「测试连接」再点「保存连接」。测试只读 `GET /sdapi/v1/options`，不会出图或自动切换。文生图使用 `POST /sdcpp/v1/img_gen` 和 `/sdcpp/v1/jobs/{id}`，图生图与遮罩使用 `POST /sdapi/v1/img2img`。仅能通过连接测试的服务未必支持全部接口。
 
-```
-把这个仓库 https://github.com/Yao-AI-assistant/local-imagegen 克隆到本地,
-把其中的 coopanion-world 目录复制(或用 junction 链接)到 Coopanion 的
-data/extensions/node_modules/cortico-world-local-imagegen,
-然后在扩展页启用「本地生图」,告诉我打开 World 面板里的「运行时与模型」。
-```
+远端模式使用服务端当前模型，无需安装本机运行时或底模。提示词、参数、所选参考图和遮罩会发给该地址。只连接可信服务，跨网络请使用 HTTPS。World 不管理远端进程，断连或超时会报错，不会自动改用本机。超时只结束本次等待，远端任务可能仍在运行。
 
-### 手动
+## 设置与存储
 
-1. 把这个目录放进 Coopanion 的 `data/extensions/node_modules/`
-   (或者用软链接/junction 指过去,方便改代码后直接生效),目录名要用 `cortico-world-local-imagegen`。
-2. 在 Coopanion 的扩展页里启用「本地生图」。
-3. 打开 World 面板 →「运行时与模型」,选一个构建装运行时(约 30–90 MB),
-   再挑一张底模下载(1.5–2.5 GB)。
+默认根目录为 `<World 数据目录>/local-imagegen/`。可在 World 配置中以绝对路径覆盖 `dataDir`、`modelsDir`、`galleryDir`，重启生效。面板保存的连接设置位于根目录的 `settings.json`，示例如下。
 
-权重**不在仓库里**:许可是各个模型自己的,下之前自己看一眼模型页。
-
-## 数据目录
-
-默认是 Coopanion 给这个 World 的数据目录(`data/`),布局和 DSH 版一致:
-
-```
-settings.json      端口、显存上限、后端、当前构建、默认模型
-bin/<build-id>/    sd-server + DLL
-models/            *.safetensors 权重
-loras/             LoRA
-gallery/           生成的 PNG + JSON
-logs/              sd-server 日志
-cache/downloads/   断点续传
+```json
+{
+  "mode": "remote",
+  "remoteUrl": "http://<server-host>:12345",
+  "timeoutSec": 900
+}
 ```
 
-`modelsDir` / `galleryDir` 可以在 World 的配置里指到绝对路径——指到 DSH 那份已经下好的模型库,
-就不用再下 2 GB。
+`mode` 默认为 `local`，`remoteUrl` 默认为空，`timeoutSec` 默认 900 秒，可填 1–3600 的整数。若宿主在 `worlds.local-imagegen` 中显式传入同名配置，重启后以宿主配置为准。
 
-## 端口
+`gallery/` 保存生成的 PNG 和含提示词、种子等参数的同名 JSON，两种模式都在本机保存。`bin/` 存放运行时，`cache/downloads/` 用于运行时下载。
 
-`sd-server` 默认走 `127.0.0.1:12345`。**DSH 插件默认也是 12345**,两边同时跑会撞。
-把这边 `settings.json` 里的 `sdPort` 改成 `12346` 之类的空端口,然后重启 Coopanion。
-面板「高级」里那行会显示 settings.json 里写的值;如果当前进程还挂在旧端口上,
-它会写成「12346(当前进程还在 12345)」。
-
-## 限制
-
-- 只支持 SD 1.5。
-- 核显超过 640×640 容易爆显存,hires 默认 1.25。
-- Windows 有完整运行时构建,其它平台的地址还没进目录。
-- 面板里切了运行时,重开 Coopanion 又回到 CPU:Coopanion 主配置里的
-  `worlds.local-imagegen.build` 会盖掉 World 自己的 `settings.json`,以主配置为准。
-
-## 许可
-
-代码 MIT,见 [LICENSE](LICENSE)。运行时和模型权重是第三方,各有各的条款。
+代码采用 [MIT 许可](LICENSE)。运行时和权重各自遵循其许可条款。

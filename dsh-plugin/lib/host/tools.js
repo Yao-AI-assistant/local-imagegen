@@ -1,30 +1,17 @@
-// Agent-facing tools: the same operations the panel offers, without the UI.
-//
-// All three return compact, bounded text. Image results come back as absolute
-// file paths inside the gallery, which the agent can then present or link.
-
+// Agent-facing tools use the same destination and local inventory as the panel.
 import fsp from 'node:fs/promises'
-import path from 'node:path'
 import { defineTool } from '@deepseek-ai/dsh-tools'
-import { MODELS, modelById } from './catalog.js'
-import { installedBuilds, installBuild, installModel } from './binaries.js'
+import { generationServer, testRemote } from './connection.js'
+import { installedBuilds, installBuild } from './binaries.js'
 import { generate } from './generator.js'
 
 function text (value) {
   return [{ type: 'text', text: value }]
 }
 
-/** Drop undefined so the tool result stays lossless JSON. */
-function clean (value) {
-  if (Array.isArray(value)) return value.filter((item) => item !== undefined).map(clean)
-  if (value && typeof value === 'object') {
-    const out = {}
-    for (const [key, item] of Object.entries(value)) {
-      if (item !== undefined) out[key] = clean(item)
-    }
-    return out
-  }
-  return value
+const output = {
+  schema: { type: 'object', additionalProperties: true },
+  render: (_args, value) => text(JSON.stringify(value, null, 2)),
 }
 
 async function readInitImage (source) {
@@ -37,93 +24,63 @@ async function readInitImage (source) {
 export function registerTools ({ ctx, store, server, jobs }) {
   const disposers = []
 
+  async function status () {
+    const { mode, remoteUrl, timeoutSec } = store.settings
+    const common = { mode, dataDir: store.root, galleryDir: store.galleryDir }
+    if (mode !== 'local') return {
+      ...common, remoteUrl, timeoutSec, models: [], loras: [], builds: [], server: { state: 'remote' },
+      note: '模型由远端 sd-server 管理。生成会向该地址发送提示词和参考图。',
+    }
+    const builds = await installedBuilds(store)
+    return {
+      ...common, modelsDir: store.modelsDir, loraDir: store.loraDir,
+      models: store.models(), loras: store.loras(), server: server.status(),
+      build: store.activeBuild || '(未安装)',
+      builds: builds.map(({ id, accel, installed }) => ({ id, accel, installed })),
+      note: builds.every((b) => !b.installed) ? '请在面板安装运行时，或使用 install-build。' : '请将自备模型放入模型目录。',
+    }
+  }
+
   disposers.push(ctx.tools.register(defineTool({
     name: 'local_imagegen_status',
-    description: 'Report the local image-generation stack: detected GPU/CPU, which backend will be used, installed model files, the sd-server process state and the data directory. Call this before generating if a previous generation failed.',
-    parameters: {},
-    output: {
-      schema: { type: 'object', additionalProperties: true },
-      render: (_args, value) => text(JSON.stringify(value, null, 2)),
-    },
-    async execute () {
-      const builds = await installedBuilds(store)
-      const installed = store.installedModels()
-      return clean({
-        dataDir: store.root,
-        galleryDir: store.galleryDir,
-        build: store.activeBuild || '(未安装)',
-        builds: builds.map((b) => ({ id: b.id, installed: b.installed })),
-        models: MODELS.map((m) => ({ id: m.id, name: m.name, installed: installed.includes(m.file) })),
-        server: server.status(),
-        note: builds.every((b) => !b.installed)
-          ? '还没有安装 sd.cpp 二进制，请让用户在插件面板的「运行环境」里下载匹配的构建，或调用 local_imagegen_models 的 install-build 动作。'
-          : undefined,
-      })
+    description: 'Report the configured generation destination, local models and runtime or remote sd-server address. Set test=true to check the configured remote connection.',
+    parameters: { test: { type: 'boolean', description: 'Test the saved remote sd-server when in remote mode.' } },
+    output,
+    async execute (args = {}) {
+      const result = await status()
+      if (args.test && result.mode === 'remote') result.connection = await testRemote(result)
+      return result
     },
   })))
 
   disposers.push(ctx.tools.register(defineTool({
     name: 'local_imagegen_models',
-    description: 'List, download or delete the local Stable Diffusion models and the sd.cpp runtime build. Downloads run in the background and report progress through the panel; this call returns immediately after queuing.',
+    description: 'List user-provided checkpoints and LoRAs or install a local runtime. Remote models are managed on the server.',
     parameters: {
-      action: {
-        type: 'string',
-        required: true,
-        description: 'list | download | delete | install-build',
-      },
-      id: {
-        type: 'string',
-        description: 'Model id (see list) for download/delete, or build id for install-build.',
-      },
+      action: { type: 'string', required: true, description: 'list | install-build' },
+      id: { type: 'string', description: 'Runtime build id for install-build.' },
     },
-    output: {
-      schema: { type: 'object', additionalProperties: true },
-      render: (_args, value) => text(JSON.stringify(value, null, 2)),
-    },
+    output,
     async execute (args) {
       const action = String(args.action || 'list')
-      if (action === 'list') {
-        const installed = store.installedModels()
-        const builds = await installedBuilds(store)
-        return clean({
-          models: MODELS.map((m) => ({
-            id: m.id,
-            name: m.name,
-            base: m.base,
-            approxSizeGB: Math.round((m.sizeHint / 1024 / 1024 / 1024) * 10) / 10,
-            installed: installed.includes(m.file),
-          })),
-          builds: builds.map((b) => ({ id: b.id, accel: b.accel, installed: b.installed })),
-        })
-      }
+      if (action === 'list') return status()
       if (action === 'install-build') {
+        if (store.settings.mode !== 'local') throw new Error('远端模式无需安装本机运行时')
         const install = installBuild(store, String(args.id || ''), jobs)
         install.promise.catch(() => {})
         return { queued: String(args.id || ''), jobId: install.jobId, note: '后台下载中，面板会显示进度；也可用 local_imagegen_status 查看结果' }
       }
-      const model = modelById(String(args.id || ''))
-      if (!model) throw new Error(`未知模型 id：${args.id}。先调用 action:"list"`)
-      if (action === 'download') {
-        const install = installModel(store, model.id, jobs)
-        install.promise.catch(() => {})
-        return { queued: model.id, jobId: install.jobId, file: model.file, approxSizeGB: Math.round((model.sizeHint / 1024 / 1024 / 1024) * 10) / 10 }
-      }
-      if (action === 'delete') {
-        if (server.modelId === model.id) await server.stop()
-        await fsp.rm(store.modelPath(model.file), { force: true })
-        return { deleted: model.id }
-      }
-      throw new Error(`未知 action：${action}`)
+      throw new Error('仅支持 list 和 install-build。已关闭模型下载和删除，请自备 checkpoints/ 和 loras/ 文件。')
     },
   })))
 
   disposers.push(ctx.tools.register(defineTool({
     name: 'local_imagegen_generate',
-    description: 'Generate an image locally with the plugin\'s Stable Diffusion runtime (no cloud API, no API key, no cost). Returns absolute paths of the written PNG files plus their seeds. The first call may take a while because the server loads the model on demand.',
+    description: 'Generate with the configured sd-server. Remote mode sends prompts and reference images to the saved address. Check local_imagegen_status before sending sensitive inputs. Returns local PNG paths and seeds.',
     parameters: {
       prompt: { type: 'string', required: true, description: 'Positive prompt.' },
       negativePrompt: { type: 'string', description: 'What to avoid.' },
-      modelId: { type: 'string', description: 'Model id from local_imagegen_models; defaults to the panel default.' },
+      modelId: { type: 'string', description: 'Local only. Model id from local_imagegen_models; defaults to the panel default.' },
       width: { type: 'integer', description: 'Pixels, multiple of 8. Default 512.' },
       height: { type: 'integer', description: 'Pixels, multiple of 8. Default 512.' },
       steps: { type: 'integer', description: 'Sampling steps, default 20.' },
@@ -132,7 +89,7 @@ export function registerTools ({ ctx, store, server, jobs }) {
       scheduler: { type: 'string', description: 'Scheduler, default karras.' },
       seed: { type: 'integer', description: 'Seed; omit for random.' },
       batch: { type: 'integer', description: 'How many images, 1-8. Default 1.' },
-      initImage: { type: 'string', description: 'Optional absolute path or base64 of a starting image (img2img).' },
+      initImage: { type: 'string', description: 'Optional absolute path or data URL of a starting image (img2img).' },
       strength: { type: 'number', description: 'img2img denoising strength, default 0.6.' },
       hires: { type: 'boolean', description: 'Run a second img2img pass at hiresScale times the size.' },
       hiresScale: { type: 'number', description: 'Hires multiplier, default 1.25. Values above 1.5 usually run out of memory on integrated GPUs.' },
@@ -140,63 +97,33 @@ export function registerTools ({ ctx, store, server, jobs }) {
       hiresStrength: { type: 'number', description: 'Hires denoising strength, default 0.5.' },
     },
     output: {
-      schema: { type: 'object', additionalProperties: true },
-      render: (_args, value) => text(
-        value.error
-          ? String(value.error)
-          : [`生成完成：${value.count} 张，用时 ${value.seconds}s`, ...value.files.map((f) => `- ${f}`)].join('\n'),
-      ),
+      ...output,
+      render: (_args, value) => text([`生成完成：${value.count} 张，用时 ${value.seconds}s`, ...value.files.map((f) => `- ${f}`)].join('\n')),
     },
     async execute (args) {
-      const modelId = String(args.modelId || store.resolveDefaultModel())
-      const model = modelById(modelId)
-      if (!model) throw new Error('没有可用模型：请先让用户在面板里下载一个模型')
-      const installed = store.installedModels()
-      if (!installed.includes(model.file)) {
-        return { error: `模型 ${model.name} 未下载。用 local_imagegen_models 的 download 动作下载 ${model.id}（约 ${Math.round(model.sizeHint / 1024 / 1024 / 1024)} GB）` }
-      }
-      const builds = await installedBuilds(store)
-      if (!builds.some((b) => b.installed)) {
-        return { error: 'sd.cpp 运行时还没安装。用 local_imagegen_models 的 install-build 动作安装匹配当前硬件的构建。' }
-      }
-      const initImage = await readInitImage(args.initImage)
-      if (server.state !== 'ready' || server.modelId !== model.id) {
-        await server.start({ modelId: model.id })
-      }
-      const result = await generate(store, server, {
-        prompt: args.prompt,
-        negativePrompt: args.negativePrompt,
-        width: args.width,
-        height: args.height,
-        steps: args.steps,
-        cfg: args.cfg,
-        sampler: args.sampler,
-        scheduler: args.scheduler,
-        seed: args.seed,
-        batch: args.batch,
-        initImage,
-        strength: args.strength,
+      const target = await generationServer(store, server, args)
+      const result = await generate(store, target, {
+        ...args,
+        initImage: await readInitImage(args.initImage),
         hires: args.hires
           ? { enabled: true, scale: args.hiresScale, steps: args.hiresSteps, denoisingStrength: args.hiresStrength }
           : { enabled: false },
       })
-      return clean({
+      return {
         count: result.images.length,
         seconds: Number(result.seconds.toFixed(1)),
         mode: result.mode,
         files: result.images.map((image) => image.file),
         seeds: result.images.map((image) => image.seed),
-        width: result.images[0]?.width,
-        height: result.images[0]?.height,
-      })
+        width: result.images[0].width,
+        height: result.images[0].height,
+      }
     },
   })))
 
   return () => {
     for (const dispose of disposers) {
-      try {
-        dispose()
-      } catch { /* ignore */ }
+      try { dispose() } catch { /* ignore */ }
     }
   }
 }

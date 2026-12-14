@@ -3,7 +3,7 @@
  *
  * 三个面板：出图 / 运行时与模型 / 画廊。
  * 只用宿主给的 ctx：ctx.ui 建节点，ctx.invoke 调 World.invoke(method, args)。
- * 模型下载只能在面板里点 —— 面板上是人，工具的下载入口早就删了。
+ * 本机使用自备底模，远端使用服务端当前模型。
  */
 
 const fmtBytes = (n) => {
@@ -111,6 +111,20 @@ function mountDraw (ctx, root) {
   const bar = ui.h('div', 'li-draw-buttons')
   const runBtn = ui.button('开始出图', { variant: 'primary', onClick: () => start() })
   const stopBtn = ui.button('停止服务', { size: 'sm', onClick: () => stopServer() })
+  const target = ui.h('div', 'li-note', '正在读取出图位置…')
+  stopBtn.hidden = true
+  runBtn.disabled = true
+  let destination
+  async function readTarget () {
+    const state = await ctx.invoke('state')
+    const value = state.mode === 'remote' ? '远端 ' + state.remoteUrl + ' · 将发送提示词和所选图片' : '本机 · ' + (state.modelId || '请先配置底模')
+    stopBtn.hidden = state.mode !== 'local'
+    target.textContent = value
+    const changed = destination && destination !== value
+    destination = value
+    if (changed) throw new Error('出图位置或模型已改变，请核对后重新提交')
+  }
+  form.prepend(target)
   bar.append(runBtn, stopBtn)
   form.append(params, bar)
 
@@ -158,6 +172,7 @@ function mountDraw (ctx, root) {
     try {
       const v = mode.value
       const body = {
+        mode: v,
         prompt: prompt.value.trim(),
         ...(negative.value.trim() ? { negativePrompt: negative.value.trim() } : {}),
         width: numberOf(width, 512), height: numberOf(height, 768),
@@ -173,6 +188,8 @@ function mountDraw (ctx, root) {
         body.maskImage = await readImage(maskInput)
         if (!body.maskImage) throw new Error('先选遮罩图')
       }
+      await readTarget()
+      if (v === 'img' && destination.startsWith('远端 ') && !body.prompt) throw new Error('远端图生图需要填写提示词')
       await ctx.invoke('start', [body])
       submitted = true
       shown = ''
@@ -189,7 +206,8 @@ function mountDraw (ctx, root) {
 
   async function stopServer () {
     try {
-      await ctx.invoke('stop', [])
+      const result = await ctx.invoke('stop', [])
+      if (!result.ok) throw new Error(result.message)
       setMsg(msg, '服务已停')
     } catch (error) {
       setMsg(msg, error?.message || String(error), true)
@@ -232,13 +250,14 @@ function mountDraw (ctx, root) {
     } finally { polling = false; setBusy(false) }
   }
 
-  poll()
+  readTarget().then(poll).catch(error => setMsg(msg, error.message, true))
 }
 // ------------------------------------------------------- 运行时与模型
 
 function mountSetup (ctx, root) {
   const ui = ctx.ui
   ctx.root.append(root)
+  root.classList.add('li-setup')
 
   const head = ui.h('div', 'li-head')
   head.append(ui.h('h3', null, '运行时与模型'), ui.pill('读取中'))
@@ -248,10 +267,42 @@ function mountSetup (ctx, root) {
   const msg = ui.msgline('')
   root.append(msg)
 
+  const mode = ui.select({ options: [{ value: 'local', label: '本机' }, { value: 'remote', label: '远端 sd-server' }] })
+  const address = ui.h('input')
+  Object.assign(address, { type: 'url', placeholder: 'http://<server-host>:12345', className: 'li-num li-draw-control' })
+  const timeout = ui.h('input')
+  Object.assign(timeout, { type: 'number', min: 1, max: 3600, step: 1, className: 'li-num li-draw-control' })
+  const remoteBox = ui.h('div', 'li-remote')
+  remoteBox.append(field(ui, '服务地址', address), ui.h('div', 'li-note', '提示词、参考图和遮罩会发送到这个地址。仅连接可信服务，模型由远端管理。'))
+  const test = ui.button('测试连接', { onClick: () => connect(true) })
+  const save = ui.button('保存连接', { variant: 'primary', onClick: () => connect(false) })
+  const actions = ui.actions()
+  actions.append(test, save)
+  root.append(field(ui, '出图位置', mode), remoteBox, field(ui, '生成超时（秒）', timeout), actions)
+  let initialized = false
+  function updateMode () {
+    remoteBox.hidden = test.hidden = mode.value !== 'remote'
+  }
+  mode.addEventListener('change', updateMode)
+  async function connect (testing) {
+    const arg = { mode: mode.value, remoteUrl: address.value.trim(), timeoutSec: Number(timeout.value) }
+    if (arg.mode === 'local') arg.remoteUrl = ''
+    save.disabled = test.disabled = true
+    setMsg(msg, testing ? '正在连接…' : '正在保存…')
+    try {
+      await ctx.invoke(testing ? 'test-remote' : 'set-connection', [arg])
+      setMsg(msg, testing ? '已连通 ' + arg.remoteUrl + '，保存连接后生效' : '连接已保存')
+      if (!testing) await refresh()
+    } catch (error) {
+      setMsg(msg, error.message || String(error), true)
+    } finally { save.disabled = test.disabled = false }
+  }
+
   const storage = ui.kv([
     { k: '数据目录', v: '' },
-    { k: '模型目录', v: '' },
+    { k: '本机底模目录', v: '' },
     { k: '出图目录', v: '' },
+    { k: 'LoRA 目录', v: '' },
   ])
   root.append(storage)
 
@@ -272,17 +323,11 @@ function mountSetup (ctx, root) {
 
   /* ---------------- 模型 ---------------- */
   const modelHead = ui.h('div', 'sectionhead')
-  modelHead.append(ui.h('h4', null, '底模'), ui.h('div', 'sectiondesc', '下载走 hf-mirror / huggingface；文件很大，下完才写入模型目录。'))
-  root.append(modelHead)
-
-  const accept = ui.checkbox('我已读过下面的来源与许可说明，确认下载', { checked: false })
-  root.append(accept.el)
-
-  const license = ui.h('div', 'li-license')
-  root.append(license)
-
-  const models = ui.table({ head: ['模型', '说明', '大小', '状态', ''] })
-  root.append(models.el)
+  modelHead.append(ui.h('h4', null, '自备底模与 LoRA'), ui.h('div', 'sectiondesc', '将可信的 .safetensors、.ckpt 或 .gguf 文件分别放入底模和 LoRA 目录。旧 models/ 中的底模仍可用。'))
+  const models = ui.table({ head: ['底模文件', ''] })
+  const loras = ui.h('div', 'li-note')
+  const rescan = ui.button('重新扫描', { onClick: () => refresh() })
+  root.append(modelHead, rescan, models.el, loras)
 
   /* ---------------- 高级 ---------------- */
   const advanced = ui.h('details', 'li-advanced')
@@ -360,20 +405,6 @@ function mountSetup (ctx, root) {
     }
   }
 
-  async function installModel (id) {
-    if (!accept.checked) {
-      setMsg(msg, '先勾选上面的许可确认，再点下载。', true)
-      return
-    }
-    try {
-      const result = await ctx.invoke('install-model', [{ id }])
-      track(result?.jobId, `下载 ${id}`)
-      setMsg(msg, '开始下载模型…')
-    } catch (error) {
-      setMsg(msg, error?.message || String(error), true)
-    }
-  }
-
   async function setModel (id) {
     try {
       await ctx.invoke('set-default-model', [{ id }])
@@ -402,14 +433,24 @@ function mountSetup (ctx, root) {
       setMsg(msg, error?.message || String(error), true)
       return
     }
-    statePill.textContent = s.settings.build ? `当前 ${s.settings.build}` : '没有运行时'
-    statePill.className = s.settings.build ? 'pill on' : 'pill off'
+    if (!initialized) {
+      initialized = true
+      mode.value = s.settings.mode
+      address.value = s.settings.remoteUrl
+      timeout.value = s.settings.timeoutSec
+      updateMode()
+    }
+    const remote = s.settings.mode === 'remote'
+    statePill.textContent = remote ? '远端 · ' + ({ ready: '已连接', failed: '失败' }[s.server.state] || '未测试') : '本机 · ' + (s.settings.build || '没有运行时')
+    statePill.className = (remote ? s.server.state === 'ready' : s.settings.build) ? 'pill on' : 'pill off'
+    for (const el of [buildHead, builds.el, deviceRow, modelHead, models.el, loras, advanced, rescan]) el.hidden = remote
 
     const rows = storage.querySelectorAll('td')
-    if (rows.length >= 6) {
+    if (rows.length >= 8) {
       rows[1].textContent = s.dataDir
       rows[3].textContent = s.modelsDir
       rows[5].textContent = s.galleryDir
+      rows[7].textContent = s.loraDir
     }
 
     builds.clear()
@@ -439,27 +480,13 @@ function mountSetup (ctx, root) {
     const currentDevice = s.settings.backend || 'auto'
     fillSelect(ctx.root.ownerDocument, device, deviceOptions, currentDevice)
 
-    const licenseLines = []
     models.clear()
-    for (const m of s.models || []) {
-      const pill = ui.pill(m.installed ? '已下载' : '没下载', m.installed ? 'on' : 'off')
-      const actions = ui.h('div', 'rowbar')
-      if (m.installed) {
-        if (s.settings.defaultModelId !== m.id) actions.append(ui.button('设为默认', { size: 'sm', onClick: () => setModel(m.id) }))
-      } else {
-        actions.append(ui.button('下载', { size: 'sm', onClick: () => installModel(m.id) }))
-      }
-      const cell = ui.h('div', 'li-build')
-      cell.append(ui.h('strong', null, m.name))
-      if (m.note) cell.append(ui.h('div', 'li-note', m.note))
-      models.addRow([cell, m.repo || '—', fmtBytes(m.size), pill, actions])
-      if (m.repo) licenseLines.push(`${m.name}：https://hf-mirror.com/${m.repo}`)
-    }    if (!(s.models || []).length) models.clear('没有可选模型')
-
-
-    license.textContent = ''
-    license.append(ui.h('div', 'li-note', '来源与许可：这些权重不是这个插件自带的，来源和许可还没核实完，请不要商用或再分发；点下载前自己确认一遍。'))
-    for (const line of licenseLines) license.append(ui.h('div', 'li-licenseline', line))
+    for (const m of s.models) {
+      const action = s.settings.defaultModelId === m.id ? ui.pill('默认', 'on') : ui.button('设为默认', { size: 'sm', onClick: () => setModel(m.id) })
+      models.addRow([m.name, action])
+    }
+    if (!s.models.length) models.clear('请把底模放入 ' + s.modelsDir)
+    loras.textContent = 'LoRA · ' + (s.loras.join('、') || '未发现文件')
 
     advBody.textContent = ''
     advBody.append(ui.kv([

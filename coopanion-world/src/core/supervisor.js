@@ -5,7 +5,7 @@ import fs from 'node:fs'
 import fsp from 'node:fs/promises'
 import path from 'node:path'
 import { spawn } from 'node:child_process'
-import { buildById, modelById } from './catalog.js'
+import { buildById } from './catalog.js'
 
 const READY_TIMEOUT_MS = 180000
 
@@ -32,11 +32,10 @@ export class SdServer {
   }
 
   status () {
-    const model = this.modelId ? modelById(this.modelId) : null
     return {
       state: this.state,
       modelId: this.modelId,
-      modelName: model?.name || '',
+      modelName: this.modelId,
       backend: this.backend,
       port: this.port,
       pid: this.child?.pid || 0,
@@ -86,7 +85,7 @@ export class SdServer {
 
   async verify () {
     try {
-      const res = await fetch(`${this.baseUrl}/sdcpp/v1/models/status`, { signal: AbortSignal.timeout(4000) })
+      const res = await fetch(`${this.baseUrl}/sdcpp/v1/models/status`, { redirect: 'error', signal: AbortSignal.timeout(4000) })
       return res.ok
     } catch {
       return false
@@ -114,20 +113,13 @@ export class SdServer {
   }
 
   async #startInner ({ modelId, backend, maxVram, threads, extraArgs }) {
-    const model = modelById(modelId)
-    if (!model) throw new Error(`unknown model: ${modelId}`)
+    const modelFile = this.store.modelPath(modelId)
     const exe = this.store.binaryPath()
     if (!exe) throw new Error('尚未安装 runtime：先在控制面板里安装一个构建')
     try {
       await fsp.access(exe)
     } catch {
       throw new Error(`runtime 可执行文件缺失: ${exe}`)
-    }
-    const modelFile = this.store.modelPath(model.file)
-    try {
-      await fsp.access(modelFile)
-    } catch {
-      throw new Error(`模型文件缺失: ${modelFile}（先在面板里下载）`)
     }
     if (this.state === 'ready' && this.modelId === modelId && this.child) return this.status()
 
@@ -136,7 +128,7 @@ export class SdServer {
     this.lastError = ''
     this.modelId = modelId
     this.logs = []
-    this.log(`starting ${path.basename(exe)} model=${model.file}`)
+    this.log(`starting ${path.basename(exe)} model=${modelFile}`)
 
     const dev = await this.pickBackend(exe, backend)
     const args = [
@@ -144,7 +136,7 @@ export class SdServer {
       '--listen-ip', '127.0.0.1',
       '--listen-port', String(this.port),
       '--output-dir', this.store.galleryDir,
-      '--model-dir', this.store.modelsDir,
+      '--model-dir', path.dirname(modelFile),
       '--lora-model-dir', this.store.loraDir,
     ]
     if (dev) args.push('--backend', dev)
@@ -219,7 +211,7 @@ export class SdServer {
   async post (route, body, timeoutMs = 900000) {
     if (this.state !== 'ready') throw new Error('本地服务未就绪')
     const res = await fetch(`${this.baseUrl}${route}`, {
-      method: 'POST',
+      method: 'POST', redirect: 'error',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(timeoutMs),
@@ -234,7 +226,7 @@ export class SdServer {
   }
 
   async get (route, timeoutMs = 30000) {
-    const res = await fetch(`${this.baseUrl}${route}`, { signal: AbortSignal.timeout(timeoutMs) })
+    const res = await fetch(`${this.baseUrl}${route}`, { redirect: 'error', signal: AbortSignal.timeout(timeoutMs) })
     const text = await res.text()
     if (!res.ok) throw new Error(`sd-server ${res.status}: ${text.slice(0, 300)}`)
     try {

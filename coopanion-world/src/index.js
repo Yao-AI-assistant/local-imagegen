@@ -1,14 +1,4 @@
-// 本地生图 · 桌宠 World 端（Coopanion）
-//
-// 与 DSH 插件共用同一套 lib/host 核心（runtime 安装、模型下载、sd-server 监管、
-// 生成），差别只在外壳：
-//   * 数据目录由 Coopanion 的 ctx.dataDir 决定，并可在配置里改成别的绝对路径；
-//   * 没有 loopback 控制 API，也没有 DSH 面板 —— 面板换成 World 的 webUi()；
-//   * 工具仍然叫 local_image_status / local_image_generate。
-//
-// 数据目录可以直接指向已有的那份（比如 DSH 插件的数据目录），
-// 已经下好的 runtime 和模型不用再下一遍。
-
+// 本地生图 · Coopanion World
 import path from 'node:path'
 import { readFile, readdir } from 'node:fs/promises'
 
@@ -16,8 +6,8 @@ import { Store, fileSize } from './core/store.js'
 import { Jobs } from './core/downloader.js'
 import { SdServer } from './core/supervisor.js'
 import { generate, SAMPLERS, SCHEDULERS } from './core/generator.js'
-import { MODELS } from './core/catalog.js'
-import { installedBuilds, installBuild, installModel, uninstallBuild } from './core/binaries.js'
+import { connection, remoteClient } from './core/remote.js'
+import { installedBuilds, installBuild, uninstallBuild } from './core/binaries.js'
 import { probeHardware } from './core/hardware.js'
 
 const ABS = (value, name) => {
@@ -32,7 +22,7 @@ class WorldStore extends Store {
   constructor (root, cfg = {}) {
     super(root)
     const patch = {}
-    for (const key of ['modelsDir', 'galleryDir', 'defaultModelId']) {
+    for (const key of ['modelsDir', 'galleryDir']) {
       const value = ABS(cfg[key], key)
       if (value) patch[key] = value
     }
@@ -45,6 +35,10 @@ class WorldStore extends Store {
     }
     const backend = String(cfg.backend ?? '').trim()
     if (backend) patch.backend = backend
+    if (cfg.defaultModelId) patch.defaultModelId = String(cfg.defaultModelId).trim()
+    for (const key of ['mode', 'remoteUrl', 'timeoutSec']) {
+      if (cfg[key] != null) patch[key] = cfg[key]
+    }
     Object.assign(this.settings, patch)
   }
 }
@@ -52,13 +46,13 @@ class WorldStore extends Store {
 const declarations = [
   {
     name: 'local_image_status',
-    description: 'Show the local image runtime, installed models and server state.',
+    description: 'Show the active image server mode, runtime, checkpoints and LoRAs.',
     tags: ['read'],
     parameters: { type: 'object', properties: {}, additionalProperties: false },
   },
   {
     name: 'local_image_generate',
-    description: 'Generate a local image with an installed model. Returns image attachments; does not publish them.',
+    description: 'Generate an image using the configured local or remote sd-server. Remote mode sends prompts to that server. Returns image attachments; does not publish them.',
     tags: ['write'],
     parameters: {
       type: 'object',
@@ -87,6 +81,8 @@ export class LocalImageWorld {
     this.store = new WorldStore(root, ctx.cfg || {})
     this.jobs = new Jobs()
     this.server = new SdServer(this.store)
+    this.shutdown = new AbortController()
+    this.remoteState = { state: 'untested' }
     this.pending = Promise.resolve()
     this.closed = false
     this.lastResult = []
@@ -101,7 +97,8 @@ export class LocalImageWorld {
 
   async stop () {
     this.closed = true
-    await this.server.dispose().catch(() => {})
+    this.shutdown.abort()
+    if (this.server.child) await this.server.dispose().catch(() => {})
     await this.pending.catch(() => {})
   }
 
@@ -118,30 +115,27 @@ export class LocalImageWorld {
   }
 
   async snapshot () {
-    const builds = await installedBuilds(this.store)
-    const onDisk = this.store.installedModels()
-    const server = this.server.status()
+    const { mode, remoteUrl, timeoutSec } = this.store.settings
+    const builds = mode === 'remote' ? [] : await installedBuilds(this.store)
+    const onDisk = mode === 'remote' ? [] : this.store.installedModels()
+    const server = mode === 'remote' ? this.remoteState : this.server.status()
     return {
       dataDir: this.store.root,
       modelsDir: this.store.modelsDir,
       galleryDir: this.store.galleryDir,
+      loraDir: this.store.loraDir,
+      loras: this.store.installedLoras(),
       settings: {
+        mode, remoteUrl, timeoutSec,
         build: this.store.activeBuild,
         backend: this.store.settings.backend || '',
         maxVram: this.store.settings.maxVram,
         threads: this.store.settings.threads,
         sdPort: await this.portOnDisk(),
-        defaultModelId: this.store.resolveDefaultModel(),
+        defaultModelId: this.store.resolveDefaultModel(onDisk),
       },
       builds: builds.map((b) => ({ id: b.id, label: b.label, accel: b.accel, installed: b.installed, active: b.active, note: b.note })),
-      models: MODELS.map((m) => ({
-        id: m.id,
-        name: m.name,
-        note: m.note,
-        repo: m.repo,
-        installed: onDisk.includes(m.file),
-        size: m.sizeHint,
-      })),
+      models: onDisk.map(file => ({ id: file, file, name: file, installed: true })),
       server: {
         state: server.state,
         modelId: server.modelId,
@@ -157,10 +151,14 @@ export class LocalImageWorld {
 
   async statusText () {
     const snap = await this.snapshot()
+    if (snap.settings.mode === 'remote') {
+      return { text: ['远端 sd-server', snap.settings.remoteUrl, snap.server.state, snap.server.lastError].filter(Boolean).join(' · '), data: snap }
+    }
     const text = [
+      '本机模式',
       `数据目录 ${snap.dataDir}`,
       `运行时 ${snap.builds.filter((b) => b.installed).map((b) => b.id).join(', ') || '未安装'}（当前 ${snap.settings.build || '无'}）`,
-      `模型 ${snap.models.filter((m) => m.installed).map((m) => m.name).join(', ') || '未下载'}`,
+      `模型 ${snap.models.filter((m) => m.installed).map((m) => m.name).join(', ') || '请将自备底模放入 ' + snap.modelsDir}`,
       `服务 ${snap.server.state}${snap.server.modelName ? ' · ' + snap.server.modelName : ''}${snap.server.lastError ? ' · ' + snap.server.lastError : ''}`,
     ]
     return { text: text.join('\n'), data: snap }
@@ -177,18 +175,44 @@ export class LocalImageWorld {
 
   enqueueDraw (args) {
     if (this.closed) return Promise.resolve({ text: 'World 正在关闭', failed: true })
-    const task = this.pending.then(() => this.draw(args))
+    return this.enqueue(() => this.draw(args))
+  }
+
+  enqueue (work) {
+    this.busy = (this.busy || 0) + 1
+    const task = this.pending.then(work).finally(() => { this.busy-- })
     this.pending = task.catch(() => {})
     return task
   }
 
+  async render (args, run) {
+    if (this.closed) throw new Error('World 正在关闭')
+    const settings = connection(this.store.settings)
+    const options = { timeoutMs: settings.timeoutSec * 1000 }
+    if (settings.mode === 'remote') {
+      if (args.initImage && !args.maskImage && !String(args.prompt || '').trim()) throw new Error('远端图生图需要填写提示词')
+      try {
+        const client = remoteClient(settings, this.shutdown.signal)
+        const result = await generate(this.store, client, args, options)
+        this.remoteState = { state: 'ready' }
+        return { ...result, modelId: '远端当前模型' }
+      } catch (error) {
+        this.remoteState = { state: 'failed', lastError: error.message }
+        throw error
+      }
+    }
+    const modelId = String(args.modelId || this.store.resolveDefaultModel())
+    if (!modelId) throw new Error('请先将自备底模放入 ' + this.store.modelsDir)
+    await this.server.start({ modelId, backend: this.store.settings.backend || undefined })
+    if (run) run.message = '正在采样…'
+    return { ...await generate(this.store, this.server, args, options), modelId }
+  }
+
   async draw (args) {
     try {
-      const modelId = String(args.modelId || this.store.resolveDefaultModel() || '')
-      if (!modelId) throw new Error('还没有可用的模型：先在面板「运行时与模型」里下载一个')
-      if (!String(args.prompt || '').trim()) throw new Error('prompt 不能为空')
-      await this.server.start({ modelId, backend: this.store.settings.backend || undefined })
-      const result = await generate(this.store, this.server, { ...args, batch: 1 })
+      if (!String(args.prompt || '').trim() && !args.initImage) throw new Error('prompt 不能为空')
+      const result = await this.render({ ...args, batch: 1 })
+      const modelId = result.modelId
       const blobs = []
       const names = []
       for (const item of result.images) {
@@ -200,7 +224,7 @@ export class LocalImageWorld {
       this.lastResult = names
       return { text: `出图 ${names.length} 张，用时 ${result.seconds.toFixed(1)} 秒（${modelId}）。文件：${names.join(', ')}`, blobs }
     } catch (error) {
-      return { text: `本地出图失败：${error.message}`, failed: true }
+      return { text: `出图失败：${error.message}`, failed: true }
     }
   }
   // ---- 面板 -------------------------------------------------------------
@@ -212,13 +236,28 @@ export class LocalImageWorld {
 
     if (panel === 'setup') {
       if (method === 'state') return this.snapshot()
+      if (method === 'test-remote') {
+        const candidate = connection({ ...this.store.settings, ...arg, mode: 'remote' })
+        const current = this.store.settings.mode === 'remote' && candidate.remoteUrl === this.store.settings.remoteUrl
+        try {
+          await remoteClient(candidate, this.shutdown.signal).get('/sdapi/v1/options')
+          if (current) this.remoteState = { state: 'ready' }
+          return { ok: true }
+        } catch (error) {
+          if (current) this.remoteState = { state: 'failed', lastError: error.message }
+          throw error
+        }
+      }
+      if (method === 'set-connection') {
+        const candidate = connection({ ...this.store.settings, ...arg })
+        if (this.server.child && candidate.mode === 'remote') throw new Error('请先在出图面板停止本机服务，再切到远端')
+        if (this.busy) throw new Error('出图期间无法更改连接')
+        await this.store.patchSettings(candidate)
+        this.remoteState = { state: 'untested' }
+        return { ok: true }
+      }
       if (method === 'install-build') {
         const install = installBuild(this.store, id, this.jobs)
-        install.promise.catch(() => {})
-        return { jobId: install.jobId }
-      }
-      if (method === 'install-model') {
-        const install = installModel(this.store, id, this.jobs)
         install.promise.catch(() => {})
         return { jobId: install.jobId }
       }
@@ -236,16 +275,19 @@ export class LocalImageWorld {
         return { ok: true }
       }
       if (method === 'set-default-model') {
+        this.store.modelPath(id)
         await this.store.patchSettings({ defaultModelId: id })
         return { ok: true }
       }
       if (method === 'hardware') return probeHardware()
     }
 
-    if (panel === 'gen') {
+    if (panel === 'draw' || panel === 'gen') {
       if (method === 'state') {
         const snap = await this.snapshot()
         return {
+          mode: snap.settings.mode,
+          remoteUrl: snap.settings.remoteUrl,
           ready: snap.server.state === 'ready',
           server: snap.server,
           modelId: snap.settings.defaultModelId,
@@ -255,24 +297,15 @@ export class LocalImageWorld {
           last: snap.last,
         }
       }
-      if (method === 'generate') return this.startRun(arg)
+      if (method === 'generate' || method === 'start') return this.startRun(arg)
       if (method === 'run') return this.runState()
       if (method === 'stop') {
+        if (this.store.settings.mode !== 'local') return { ok: false, message: '远端服务由服务端管理' }
         await this.server.stop()
         if (this.run && this.run.state === 'running') {
           this.run.state = 'stopped'
           this.run.message = '已停止本地服务'
         }
-        return { ok: true }
-      }
-    }
-
-    if (panel === 'draw') {
-      if (method === 'start') return this.startRun(arg)
-      if (method === 'run') return this.runState()
-      if (method === 'stop') {
-        await this.server.stop()
-        if (this.run && this.run.state === 'running') { this.run.state = 'stopped'; this.run.message = '已停止本地服务' }
         return { ok: true }
       }
     }
@@ -288,16 +321,10 @@ export class LocalImageWorld {
   /** 面板出图和工具出图排同一条队列，结果留给面板轮询。 */
   startRun (arg) {
     if (this.closed) throw new Error('World 正在关闭')
-    const modelId = String(arg.modelId || this.store.resolveDefaultModel() || '')
-    if (!modelId) throw new Error('没有已安装的模型')
-    const run = { state: 'running', message: '加载模型…', startedAt: Date.now(), images: [], preview: '' }
+    const remote = this.store.settings.mode === 'remote'
+    const run = { state: 'running', message: remote ? '正在请求远端…' : '加载模型…', startedAt: Date.now(), images: [], preview: '' }
     this.run = run
-    const task = this.pending.then(async () => {
-      await this.server.start({ modelId, backend: this.store.settings.backend || undefined })
-      run.message = '正在采样…'
-      return generate(this.store, this.server, { ...arg, modelId, batch: Number(arg.batch) || 1 })
-    })
-    this.pending = task.catch(() => {})
+    const task = this.enqueue(() => this.render(arg, run))
     task.then(async (result) => {
       run.state = 'done'
       run.message = `${result.seconds.toFixed(1)} 秒 · ${result.mode}`
@@ -359,7 +386,7 @@ export class LocalImageWorld {
       panels: [
   
         { id: 'draw', title: en ? 'Draw' : '出图', description: en ? 'Text-to-image and img2img / inpaint.' : '文生图与图生图 / 局部重绘。' },
-        { id: 'setup', title: en ? 'Runtime & models' : '运行时与模型', description: en ? 'Install the sd.cpp runtime and checkpoints.' : '装 sd.cpp 运行时和底模。' },
+        { id: 'setup', title: en ? 'Runtime & models' : '运行时与模型', description: en ? 'Connect to sd-server or manage local runtime and checkpoints.' : '连接远端或配置本机运行时和自备模型。' },
         { id: 'gallery', title: en ? 'Gallery' : '画廊', description: en ? 'Images this World produced.' : '这个 World 存下来的图。' },
       ],
       config: [
@@ -378,7 +405,7 @@ export class LocalImageWorld {
               'worlds.local-imagegen.modelsDir': {
                 type: 'string',
                 title: en ? 'Models directory' : '模型目录',
-                description: en ? 'Optional override; blank uses <data dir>/models.' : '可选覆盖；留空用数据目录下的 models。',
+                description: en ? 'Optional override; blank uses <data dir>/checkpoints.' : '可选覆盖；留空用数据目录下的 checkpoints。',
               },
               'worlds.local-imagegen.galleryDir': {
                 type: 'string',
@@ -428,7 +455,7 @@ export default {
     tools: declarations.map((d) => ({
       ...d,
       summary: {
-        zh: d.name === 'local_image_status' ? '查看本地运行时、模型与服务状态' : '用本机模型出图并返回附件',
+        zh: d.name === 'local_image_status' ? '查看连接模式、模型与服务状态' : '用已配置的本机或远端服务出图并返回附件',
         en: d.description,
       },
     })),

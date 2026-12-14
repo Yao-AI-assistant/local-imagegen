@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "本地生图",
-    "description": "在本机用 stable-diffusion.cpp 跑 Stable Diffusion 1.5：管理运行时与模型、文生图 / 图生图 / 高清修复，不需要任何云端 API 与密钥。",
+    "description": "使用本机或显式配置的远端 stable-diffusion.cpp sd-server：文生图、图生图与遮罩重绘；模型由用户自备。",
     "detail": "docs/DETAIL.md"
   },
   "entry": {

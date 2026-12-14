@@ -5,7 +5,7 @@ import fs from 'node:fs'
 import fsp from 'node:fs/promises'
 import path from 'node:path'
 import { spawn } from 'node:child_process'
-import { buildById, modelById } from './catalog.js'
+import { buildById } from './catalog.js'
 
 const READY_TIMEOUT_MS = 180000
 
@@ -32,11 +32,11 @@ export class SdServer {
   }
 
   status () {
-    const model = this.modelId ? modelById(this.modelId) : null
+    const model = this.modelFile && path.basename(this.modelFile)
     return {
       state: this.state,
       modelId: this.modelId,
-      modelName: model?.name || '',
+      modelName: model || '',
       backend: this.backend,
       port: this.port,
       pid: this.child?.pid || 0,
@@ -86,7 +86,7 @@ export class SdServer {
 
   async verify () {
     try {
-      const res = await fetch(`${this.baseUrl}/sdcpp/v1/models/status`, { signal: AbortSignal.timeout(4000) })
+      const res = await fetch(`${this.baseUrl}/sdcpp/v1/models/status`, { redirect: 'error', signal: AbortSignal.timeout(4000) })
       return res.ok
     } catch {
       return false
@@ -114,8 +114,9 @@ export class SdServer {
   }
 
   async #startInner ({ modelId, backend, maxVram, threads, extraArgs }) {
-    const model = modelById(modelId)
-    if (!model) throw new Error(`unknown model: ${modelId}`)
+    if (this.store.settings.mode !== 'local') throw new Error('仅本机模式可启动服务')
+    const model = this.store.findModel(modelId)
+    if (!model) throw new Error(`未找到本机模型，请检查 ${this.store.modelsDir}`)
     const exe = this.store.binaryPath()
     if (!exe) throw new Error('尚未安装 runtime：先在控制面板里安装一个构建')
     try {
@@ -123,15 +124,17 @@ export class SdServer {
     } catch {
       throw new Error(`runtime 可执行文件缺失: ${exe}`)
     }
-    const modelFile = this.store.modelPath(model.file)
+    const modelFile = model.path
     try {
       await fsp.access(modelFile)
     } catch {
-      throw new Error(`模型文件缺失: ${modelFile}（先在面板里下载）`)
+      throw new Error(`模型文件缺失: ${modelFile}`)
     }
-    if (this.state === 'ready' && this.modelId === modelId && this.child) return this.status()
+    if (this.state === 'ready' && this.modelId === modelId && this.modelFile === modelFile && this.child) return this.status()
 
+    if (this.store.settings.mode !== 'local') throw new Error('已切换模式，取消本机启动')
     await this.stop()
+    this.modelFile = modelFile
     this.state = 'starting'
     this.lastError = ''
     this.modelId = modelId
@@ -144,7 +147,7 @@ export class SdServer {
       '--listen-ip', '127.0.0.1',
       '--listen-port', String(this.port),
       '--output-dir', this.store.galleryDir,
-      '--model-dir', this.store.modelsDir,
+      '--model-dir', path.dirname(modelFile),
       '--lora-model-dir', this.store.loraDir,
     ]
     if (dev) args.push('--backend', dev)
@@ -156,6 +159,10 @@ export class SdServer {
     this.backend = dev || 'CPU'
     this.log(`args: ${args.map((a) => (/\s/.test(a) ? JSON.stringify(a) : a)).join(' ')}`)
 
+    if (this.store.settings.mode !== 'local') {
+      this.state = 'stopped'
+      throw new Error('已切换模式，取消本机启动')
+    }
     const child = spawn(exe, args, { cwd: path.dirname(exe), windowsHide: true })
     this.child = child
     child.stdout.on('data', (d) => this.log(d))
@@ -219,7 +226,7 @@ export class SdServer {
   async post (route, body, timeoutMs = 900000) {
     if (this.state !== 'ready') throw new Error('本地服务未就绪')
     const res = await fetch(`${this.baseUrl}${route}`, {
-      method: 'POST',
+      method: 'POST', redirect: 'error',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(timeoutMs),
@@ -234,7 +241,7 @@ export class SdServer {
   }
 
   async get (route, timeoutMs = 30000) {
-    const res = await fetch(`${this.baseUrl}${route}`, { signal: AbortSignal.timeout(timeoutMs) })
+    const res = await fetch(`${this.baseUrl}${route}`, { redirect: 'error', signal: AbortSignal.timeout(timeoutMs) })
     const text = await res.text()
     if (!res.ok) throw new Error(`sd-server ${res.status}: ${text.slice(0, 300)}`)
     try {
